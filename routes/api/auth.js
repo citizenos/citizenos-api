@@ -322,10 +322,14 @@ module.exports = function (app) {
      * Login
      */
     app.post('/api/auth/login', rateLimiter(50), speedLimiter(15), expressRateLimitInput(['body.email'], 15 * 60 * 1000, 10), function (req, res) {
-        logger.debug("authenticate local" + JSON.stringify(req.body)); passport.authenticate('local', {
+        if (req.body?.email) {
+            logger.debug('authenticate local', util.emailToMaskedEmail(req.body.email));
+        }
+        passport.authenticate('local', {
             keepSessionInfo: true
         }, function (err, user) {
             if (err || !user) {
+                logger.warn('Login failed for user', util.emailToMaskedEmail(req.body?.email) || '[invalid email]', err?.message);
                 return res.badRequest(err?.message, err?.code);
             }
 

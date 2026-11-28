@@ -157,7 +157,7 @@ module.exports = function (app) {
 
                     return done(null, user.toJSON());
                 } catch (err) {
-                    console.log(err);
+                    logger.error(err);
                     done(err);
                 }
             }
@@ -180,7 +180,7 @@ module.exports = function (app) {
 
                     return done(null, user.toJSON());
                 } catch (err) {
-                    console.log(err);
+                    logger.error(err);
                     done(err);
                 }
             }

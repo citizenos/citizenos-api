@@ -8,6 +8,7 @@ const { getRedisClientConfig } = require('../redis/clientConfig');
 function ExpressRateLimitInput(app) {
     const config = app.get('config');
     const logger = app.get('logger');
+    const util = app.get('util') || require('../util');
     let client;
     if (config.rateLimit && config.rateLimit.storageType === 'redis') {
         const redisConf = getRedisClientConfig(config);
@@ -93,7 +94,8 @@ function ExpressRateLimitInput(app) {
                     return (next());
                 })
                 .catch(() => {
-                    logger.warn('express-rate-limit-input', 'RATE LIMIT HIT!', `Key: ${key} - Conf: windowMs=${windowMs}, max=${max}.`);
+                    const safeKey = util.maskLogData(key);
+                    logger.warn('express-rate-limit-input', 'RATE LIMIT HIT!', `Key: ${safeKey} - Conf: windowMs=${windowMs}, max=${max}.`);
                     res.status(429).json({
                         status: {
                             code: 42900,

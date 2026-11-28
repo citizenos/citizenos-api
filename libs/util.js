@@ -1,5 +1,7 @@
 'use strict';
 
+const nodeUtil = require('util');
+
 /**
  * Utils
  */
@@ -24,11 +26,83 @@ const emailToDisplayName = function (email) {
  * @param {string} email Email
  */
 const emailToMaskedEmail = function (email) {
-    if (!email || !email.indexOf('@') || email.indexOf('@') < 1) return null;
+    if (!email || typeof email !== 'string' || email.indexOf('@') < 1) return null;
 
     let [prefix, domain] = email.split('@');
 
     return prefix.substring(0, 2) + '******@' + domain;
+};
+
+const EMAIL_REGEX = /\b[a-zA-Z0-9_.+-]+(?:@|%40)[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b/gi;
+
+const maskEmailMatch = function (match) {
+    const normalized = match.replace(/%40/i, '@');
+    return emailToMaskedEmail(normalized) || match;
+};
+
+/**
+ * Mask any email addresses in log data (strings, errors, or objects)
+ *
+ * @param {*} data
+ * @param {WeakSet} [seen]
+ * @returns {*} Masked data
+ */
+const maskLogData = function (data, seen = new WeakSet()) {
+    if (typeof data === 'string') {
+        return data.replace(EMAIL_REGEX, maskEmailMatch);
+    }
+    if (data instanceof Error) {
+        if (seen.has(data)) {
+            return '[Circular Error]';
+        }
+        seen.add(data);
+        const cloned = Object.create(Object.getPrototypeOf(data));
+        cloned.name = data.name;
+        if (typeof data.message === 'string') {
+            cloned.message = data.message.replace(EMAIL_REGEX, maskEmailMatch);
+        }
+        if (typeof data.stack === 'string') {
+            cloned.stack = data.stack.replace(EMAIL_REGEX, maskEmailMatch);
+        }
+        Object.keys(data).forEach(key => {
+            cloned[key] = maskLogData(data[key], seen);
+        });
+        return cloned;
+    }
+    if (typeof data === 'object' && data !== null && !(data instanceof Date) && !(data instanceof RegExp) && !Buffer.isBuffer(data)) {
+        try {
+            const str = JSON.stringify(data);
+            if (typeof str === 'string') {
+                const masked = str.replace(EMAIL_REGEX, maskEmailMatch);
+                if (masked !== str) {
+                    return JSON.parse(masked);
+                }
+            }
+            return data;
+        } catch {
+            return nodeUtil.inspect(data, { depth: 4 }).replace(EMAIL_REGEX, maskEmailMatch);
+        }
+    }
+    return data;
+};
+
+/**
+ * Wrap a log4js logger so every log level masks emails in all arguments.
+ *
+ * @param {object} rawLogger
+ * @returns {object} Wrapped logger
+ */
+const wrapLogger = function (rawLogger) {
+    if (!rawLogger) return rawLogger;
+    const logger = Object.create(rawLogger);
+    ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'log'].forEach(level => {
+        if (typeof rawLogger[level] === 'function') {
+            logger[level] = function (...args) {
+                return rawLogger[level].apply(rawLogger, args.map(arg => maskLogData(arg)));
+            };
+        }
+    });
+    return logger;
 };
 
 const escapeHtml = function (text) {
@@ -166,6 +240,8 @@ const capitalizeFirstLetter = (str) => {
 
 module.exports.emailToDisplayName = emailToDisplayName;
 module.exports.emailToMaskedEmail = emailToMaskedEmail;
+module.exports.maskLogData = maskLogData;
+module.exports.wrapLogger = wrapLogger;
 module.exports.escapeHtml = escapeHtml;
 module.exports.randomString = randomString;
 module.exports.randomNumber = randomNumber;

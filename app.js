@@ -120,7 +120,9 @@ if (typeof config.logging === 'string') {
     config.logging = JSON.parse(config.logging); // Support JSON string from ENV
 }
 log4js.configure(config.logging.log4js);
-const logger = log4js.getLogger(app.settings.env);
+const util = require('./libs/util');
+const logger = util.wrapLogger(log4js.getLogger(app.settings.env));
+
 app.set('logger', logger);
 app.set('config', config);
 
