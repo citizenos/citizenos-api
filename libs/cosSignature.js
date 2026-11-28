@@ -572,6 +572,7 @@ module.exports = function (app) {
      * @private
      */
     const _signInitMobile = async function (voteId, userId, voteOptions, signingTime, pid, phoneNumber, certificate, transaction) {
+        if (!mobileId) throw new Error('Mobile-ID service is not configured');
         const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
         const signableData = xades.signableHash;
 
@@ -602,6 +603,7 @@ module.exports = function (app) {
      * @private
      */
     const _signInitSmartId = async function (voteId, userId, voteOptions, signingTime, pid, countryCode, certificate, transaction) {
+        if (!smartId) throw new Error('Smart-ID service is not configured');
         const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
         const signableData = xades.signableHash;
         const personalInfo = await require('smart-id-rest/dist/validator').getCertUserData(certificate);
@@ -663,6 +665,7 @@ module.exports = function (app) {
 
     const _getSmartIdSignedDoc = async function (sessionId, signatureId, voteId, userId, voteOptions, hash, timeoutMs) {
         try {
+            if (!smartId) throw new Error('Smart-ID service is not configured');
             const signResult = await smartId.statusSign(sessionId, timeoutMs);
             if (signResult.signature) {
                 return _handleSigningResult(voteId, userId, voteOptions, signatureId, signResult.signature.value, hash);
@@ -678,6 +681,7 @@ module.exports = function (app) {
 
     const _getMobileIdSignedDoc = async function (sessionId, signatureId, voteId, userId, voteOptions, hash, timeoutMs) {
         try {
+            if (!mobileId) throw new Error('Mobile-ID service is not configured');
             const signResult = await mobileId.statusSign(sessionId, timeoutMs)
             if (signResult.signature) {
                 return _handleSigningResult(voteId, userId, voteOptions, signatureId, signResult.signature.value, hash);

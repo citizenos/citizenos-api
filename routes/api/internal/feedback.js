@@ -12,9 +12,9 @@ module.exports = function (app) {
     /**
      * Callback API for Pad change events
      */
-    app.post('/api/internal/help', async function (req, res, next) {
+    app.post('/api/internal/help', rateLimiter(5, (15 * 60 * 1000), false), async function (req, res, next) {
         try {
-            const helpData = req.body;
+            const helpData = Object.assign({}, req.body);
 
             if (req.user) {
                 helpData.userId = req.user.userId;

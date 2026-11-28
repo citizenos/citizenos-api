@@ -545,6 +545,9 @@ module.exports = function (app) {
 
 
     app.post('/api/auth/smartid/init', async function (req, res, next) {
+        if (!smartId) {
+            return res.notImplemented('Smart-ID authentication is not configured');
+        }
         const pid = req.body.pid;
         const countryCode = req.body.countryCode;
         const userId = req.body.userId;
@@ -705,7 +708,10 @@ module.exports = function (app) {
                 defaultErrorMessage = 'USER_CANCELLED';
                 break;
         }
-        const response = await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs);
+        const response = authLib ? await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs) : null;
+        if (!authLib) {
+            throw new Error('Authentication provider is not configured');
+        }
         if (response.error) {
             throw new Error(response.error, response.error.code);
         } else if (response.state === 'RUNNING') {
@@ -733,6 +739,9 @@ module.exports = function (app) {
     };
 
     app.get('/api/auth/smartid/status', async function (req, res, next) {
+        if (!smartId) {
+            return res.notImplemented('Smart-ID authentication is not configured');
+        }
         const token = req.query.token;
         const timeoutMs = req.query.timeoutMs || 5000;
         if (!token) {
@@ -792,7 +801,8 @@ module.exports = function (app) {
                 clientCert = cert.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '')
             }
             const validator = require('mobiil-id-rest/dist/validator');
-            await validator.validateCert(clientCert, config.services.smartId.issuers, 'base64');
+            const issuers = config.services?.smartId?.issuers || config.services?.signature?.certificates?.issuers;
+            await validator.validateCert(clientCert, issuers, 'base64');
             const personalInfo = await validator.getCertUserData(clientCert, 'base64');
             personalInfo.countryCode = personalInfo.country;
             delete personalInfo.country;
@@ -869,6 +879,9 @@ module.exports = function (app) {
      * Initializes Mobiil-ID authentication. For login, client is supposed to poll /api/auth/mid/status to check if authentication succeeded
      */
     app.post('/api/auth/mobile/init', async function (req, res, next) {
+        if (!mobileId) {
+            return res.notImplemented('Mobiil-ID authentication is not configured');
+        }
         const pid = req.body.pid;
         const phoneNumber = req.body.phoneNumber;
         const userId = req.body.userId;
@@ -909,6 +922,9 @@ module.exports = function (app) {
      * Authentication is initialized with /api/auth/mid/init, after that client is polling this endpoint for authentication status. In case of success, User session is created and logged in.
      */
     app.get('/api/auth/mobile/status', async function (req, res, next) {
+        if (!mobileId) {
+            return res.notImplemented('Mobiil-ID authentication is not configured');
+        }
         const token = req.query.token;
         const timeoutMs = req.query.timeoutMs || 5000;
         if (!token) {
@@ -996,54 +1012,58 @@ module.exports = function (app) {
 
 
     // Passport endpoints
-    app.get(config.passport.google.url, function (req, res, next) {
-        // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
-        setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+    if (config.passport?.google?.clientId && config.passport?.google?.clientSecret) {
+        app.get(config.passport.google.url, function (req, res, next) {
+            // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
+            setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
 
-        passport.authenticate('google', {
-            scope: ['https://www.googleapis.com/auth/userinfo.email'],
-            prompt: 'select_account',
-            keepSessionInfo: true
-        })(req, res, next);
-    });
-
-
-    app.get(
-        config.passport.google.callbackUrl,
-        passport.authenticate('google', {
-            failureRedirect: urlLib.getFe('/account/login'),
-            keepSessionInfo: true
-        }),
-        function (req, res) {
-            setAuthCookie(req, res, req.user.id);
-            handleCallbackRedirect(req, res);
-        }
-    );
+            passport.authenticate('google', {
+                scope: ['https://www.googleapis.com/auth/userinfo.email'],
+                prompt: 'select_account',
+                keepSessionInfo: true
+            })(req, res, next);
+        });
 
 
-    app.get(config.passport.facebook.url, function (req, res, next) {
-        // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
-        setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+        app.get(
+            config.passport.google.callbackUrl,
+            passport.authenticate('google', {
+                failureRedirect: urlLib.getFe('/account/login'),
+                keepSessionInfo: true
+            }),
+            function (req, res) {
+                setAuthCookie(req, res, req.user.id);
+                handleCallbackRedirect(req, res);
+            }
+        );
+    }
 
-        passport.authenticate('facebook', {
-            scope: ['email'],
-            keepSessionInfo: true,
-            display: req.query.display ? 'popup' : null
-        })(req, res, next);
-    });
+
+    if (config.passport?.facebook?.clientId && config.passport?.facebook?.clientSecret) {
+        app.get(config.passport.facebook.url, function (req, res, next) {
+            // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
+            setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+
+            passport.authenticate('facebook', {
+                scope: ['email'],
+                keepSessionInfo: true,
+                display: req.query.display ? 'popup' : null
+            })(req, res, next);
+        });
 
 
-    app.get(
-        config.passport.facebook.callbackUrl,
-        passport.authenticate('facebook', {
-            failureRedirect: urlLib.getFe('/account/login'),
-            keepSessionInfo: true
-        }),
-        function (req, res) {
-            setAuthCookie(req, res, req.user.id);
-            handleCallbackRedirect(req, res);
-        }
-    );
+        app.get(
+            config.passport.facebook.callbackUrl,
+            passport.authenticate('facebook', {
+                failureRedirect: urlLib.getFe('/account/login'),
+                keepSessionInfo: true
+            }),
+            function (req, res) {
+                setAuthCookie(req, res, req.user.id);
+                handleCallbackRedirect(req, res);
+            }
+        );
+    }
 
 
     /**
