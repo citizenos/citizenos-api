@@ -989,6 +989,139 @@ const uploadAttachmentFile = async function (agent, userId, topicId, ideationId,
     return _uploadAttachmentFile(agent, userId, topicId, ideationId, ideaId, attachment, 201);
 };
 
+const _ideationIdeaCommentAttachmentUpload = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachment, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments/upload'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId);
+
+    const req = agent.post(path);
+    Object.keys(attachment).forEach((key) => {
+        if (key !== 'file') req.field(key, attachment[key]);
+    });
+
+    return req
+        .attach('file', attachment.file)
+        .set('Content-Type', 'multipart/form-data')
+        .expect(expectedHttpCode);
+};
+
+const ideationIdeaCommentAttachmentUpload = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachment) {
+    return _ideationIdeaCommentAttachmentUpload(agent, userId, topicId, ideationId, ideaId, commentId, attachment, 201);
+};
+
+const _ideationIdeaCommentAttachmentAdd = async function (agent, userId, topicId, ideationId, ideaId, commentId, name, link, source, type, size, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId);
+
+    return agent
+        .post(path)
+        .set('Content-Type', 'application/json')
+        .send({ name, link, source, type, size })
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const ideationIdeaCommentAttachmentAdd = async function (agent, userId, topicId, ideationId, ideaId, commentId, name, link, source, type, size) {
+    return _ideationIdeaCommentAttachmentAdd(agent, userId, topicId, ideationId, ideaId, commentId, name, link, source, type, size, 200);
+};
+
+const _ideationIdeaCommentAttachmentUpdate = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, name, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments/:attachmentId'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId)
+        .replace(':attachmentId', attachmentId);
+
+    return agent
+        .put(path)
+        .set('Content-Type', 'application/json')
+        .send({ name })
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const ideationIdeaCommentAttachmentUpdate = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, name) {
+    return _ideationIdeaCommentAttachmentUpdate(agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, name, 200);
+};
+
+const _ideationIdeaCommentAttachmentDelete = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments/:attachmentId'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId)
+        .replace(':attachmentId', attachmentId);
+
+    return agent
+        .delete(path)
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const ideationIdeaCommentAttachmentDelete = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId) {
+    return _ideationIdeaCommentAttachmentDelete(agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, 200);
+};
+
+const _ideationIdeaCommentAttachmentList = async function (agent, userId, topicId, ideationId, ideaId, commentId, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId);
+
+    return agent
+        .get(path)
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const ideationIdeaCommentAttachmentList = async function (agent, userId, topicId, ideationId, ideaId, commentId) {
+    return _ideationIdeaCommentAttachmentList(agent, userId, topicId, ideationId, ideaId, commentId, 200);
+};
+
+const _ideationIdeaCommentAttachmentListUnauth = async function (agent, topicId, ideationId, ideaId, commentId, expectedHttpCode) {
+    const path = '/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments'
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId);
+
+    return agent
+        .get(path)
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const _ideationIdeaCommentAttachmentRead = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, expectedHttpCode) {
+    const path = '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/attachments/:attachmentId'
+        .replace(':userId', userId)
+        .replace(':topicId', topicId)
+        .replace(':ideationId', ideationId)
+        .replace(':ideaId', ideaId)
+        .replace(':commentId', commentId)
+        .replace(':attachmentId', attachmentId);
+
+    return agent
+        .get(path)
+        .expect(expectedHttpCode)
+        .expect('Content-Type', /json/);
+};
+
+const ideationIdeaCommentAttachmentRead = async function (agent, userId, topicId, ideationId, ideaId, commentId, attachmentId) {
+    return _ideationIdeaCommentAttachmentRead(agent, userId, topicId, ideationId, ideaId, commentId, attachmentId, 200);
+};
+
 module.exports.ideationCreate = ideationCreate;
 
 const chai = require('chai');
@@ -997,6 +1130,7 @@ chai.use(require('chai-shallow-deep-equal'));
 chai.use(require('chai-uuid'));
 const assert = chai.assert;
 const request = require('supertest');
+const fs = require('fs');
 const path = require('path');
 const app = require('../../app');
 const config = app.get('config');
@@ -1022,6 +1156,7 @@ const Partner = models.Partner;
 const Moderator = models.Moderator;
 const Report = models.Report;
 const Idea = models.Idea;
+const Attachment = models.Attachment;
 
 // API - /api/users*
 if (_isMainTestFile) suite('Users', function () {
@@ -2479,7 +2614,7 @@ if (_isMainTestFile) suite('Users', function () {
                         const topic = (await topicLib.topicCreate(agent, user.id, null)).body.data;
                         const ideation = (await ideationCreate(agent, user.id, topic.id, 'TEST ideation', null, true)).body.data;
                         await topicLib.topicUpdate(agent, user.id, topic.id, Topic.STATUSES.ideation);
-                        idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST')).body.data;
+                        const idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST')).body.data;
                         const resBody = (await _ideationIdeaCommentCreate(agent, user.id, topic.id, ideation.id, idea.id, null, null, Comment.TYPES.pro, 'subject', 'text', 403)).body;
                         const resBodyExpected = {
                             status: {
@@ -3978,7 +4113,145 @@ if (_isMainTestFile) suite('Users', function () {
                         });
 
                     });
-                })
+                });
+
+                suite('Attachments', function () {
+                    let victimAgent;
+                    let attackerAgent;
+                    let victim;
+                    let attacker;
+                    let victimTopic;
+                    let victimIdeation;
+                    let victimIdea;
+                    let victimComment;
+                    let attackerTopic;
+                    let attackerIdeation;
+                    let attackerIdea;
+                    let attackerComment;
+                    let uploadedAttachment;
+                    let uploadedFilePath;
+
+                    setup(async function () {
+                        victimAgent = request.agent(app);
+                        attackerAgent = request.agent(app);
+                        victim = await userLib.createUserAndLogin(victimAgent);
+                        attacker = await userLib.createUserAndLogin(attackerAgent);
+
+                        victimTopic = (await topicLib.topicCreate(victimAgent, victim.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        victimIdeation = (await ideationCreate(victimAgent, victim.id, victimTopic.id, 'Victim ideation')).body.data;
+                        await topicLib.topicUpdate(victimAgent, victim.id, victimTopic.id, Topic.STATUSES.ideation);
+                        victimIdea = (await ideationIdeaCreate(victimAgent, victim.id, victimTopic.id, victimIdeation.id, 'Victim idea', 'Desc', null, 'published')).body.data;
+                        victimComment = (await ideationIdeaCommentCreate(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, null, null, Comment.TYPES.pro, 'Victim subj', 'Victim text')).body.data;
+
+                        attackerTopic = (await topicLib.topicCreate(attackerAgent, attacker.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
+                        attackerIdeation = (await ideationCreate(attackerAgent, attacker.id, attackerTopic.id, 'Attacker ideation')).body.data;
+                        await topicLib.topicUpdate(attackerAgent, attacker.id, attackerTopic.id, Topic.STATUSES.ideation);
+                        attackerIdea = (await ideationIdeaCreate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, 'Attacker idea', 'Desc', null, 'published')).body.data;
+                        attackerComment = (await ideationIdeaCommentCreate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, null, null, Comment.TYPES.pro, 'Attacker subj', 'Attacker text')).body.data;
+
+                        uploadedAttachment = (await ideationIdeaCommentAttachmentUpload(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, {
+                            name: 'victim-secret.txt',
+                            source: 'upload',
+                            type: '.txt',
+                            size: 1000,
+                            file: path.join(__dirname, '/uploads/test.txt')
+                        })).body.data;
+                        uploadedFilePath = path.join(__dirname, '../../public', new URL(uploadedAttachment.link).pathname);
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    teardown(async function () {
+                        if (uploadedAttachment && await Attachment.findByPk(uploadedAttachment.id)) {
+                            await ideationIdeaCommentAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, uploadedAttachment.id);
+                        }
+                    });
+
+                    test('Success - creator CRUD lifecycle on idea comment attachments', async function () {
+                        const linkAttachment = (await ideationIdeaCommentAttachmentAdd(
+                            victimAgent,
+                            victim.id,
+                            victimTopic.id,
+                            victimIdeation.id,
+                            victimIdea.id,
+                            victimComment.id,
+                            'doc.pdf',
+                            'https://www.dropbox.com/s/6schppqdg5qfofe/Getting%20Started.pdf?dl=0',
+                            'dropbox',
+                            '.pdf',
+                            1000
+                        )).body.data;
+
+                        const list = (await ideationIdeaCommentAttachmentList(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id)).body.data;
+                        assert.equal(list.count, 2);
+
+                        const readRes = (await ideationIdeaCommentAttachmentRead(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, linkAttachment.id)).body.data;
+                        assert.equal(readRes.name, 'doc.pdf');
+
+                        const updated = (await ideationIdeaCommentAttachmentUpdate(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, linkAttachment.id, 'renamed.pdf')).body.data;
+                        assert.equal(updated.name, 'renamed.pdf');
+
+                        await ideationIdeaCommentAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, linkAttachment.id);
+                        assert.isNull(await Attachment.findByPk(linkAttachment.id));
+
+                        await ideationIdeaCommentAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, uploadedAttachment.id);
+                        assert.isNull(await Attachment.findByPk(uploadedAttachment.id));
+                        assert.isFalse(fs.existsSync(uploadedFilePath));
+                    });
+
+                    test('Fail - unauthenticated and non-member access to private comment attachments is denied', async function () {
+                        await _ideationIdeaCommentAttachmentListUnauth(request.agent(app), victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, 403);
+                        await _ideationIdeaCommentAttachmentList(request.agent(app), attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, 401);
+                        await _ideationIdeaCommentAttachmentList(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, 403);
+                    });
+
+                    test('Fail - 404 - confused deputy cannot list, read, PUT, or DELETE foreign uploaded attachment via own topic', async function () {
+                        await _ideationIdeaCommentAttachmentList(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimComment.id, 404);
+                        await _ideationIdeaCommentAttachmentRead(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, attackerComment.id, uploadedAttachment.id, 404);
+                        await _ideationIdeaCommentAttachmentUpdate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, attackerComment.id, uploadedAttachment.id, 'pwned', 404);
+                        await _ideationIdeaCommentAttachmentDelete(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, attackerComment.id, uploadedAttachment.id, 404);
+
+                        const dbAttachment = await Attachment.findByPk(uploadedAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-secret.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    test('Fail - 403 - same-topic read member cannot POST, upload, PUT, or DELETE another user comment attachment', async function () {
+                        await memberLib.topicMemberUsersCreate(victimTopic.id, [{
+                            userId: attacker.id,
+                            level: TopicMemberUser.LEVELS.read
+                        }]);
+
+                        await _ideationIdeaCommentAttachmentAdd(
+                            attackerAgent,
+                            attacker.id,
+                            victimTopic.id,
+                            victimIdeation.id,
+                            victimIdea.id,
+                            victimComment.id,
+                            'evil.pdf',
+                            'https://www.dropbox.com/s/6schppqdg5qfofe/Getting%20Started.pdf?dl=0',
+                            'dropbox',
+                            '.pdf',
+                            100,
+                            403
+                        );
+                        await _ideationIdeaCommentAttachmentUpload(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, {
+                            name: 'evil.txt',
+                            source: 'upload',
+                            type: '.txt',
+                            size: 100,
+                            file: path.join(__dirname, '/uploads/test.txt')
+                        }, 403);
+                        await _ideationIdeaCommentAttachmentUpdate(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, uploadedAttachment.id, 'pwned', 403);
+                        await _ideationIdeaCommentAttachmentDelete(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimComment.id, uploadedAttachment.id, 403);
+
+                        const dbAttachment = await Attachment.findByPk(uploadedAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-secret.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+                });
             });
 
             // API - /api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments
@@ -4054,7 +4327,7 @@ if (_isMainTestFile) suite('Users', function () {
                 suite('Read', function () {
                     let attachment;
 
-                    suiteSetup(async function () {
+                    setup(async function () {
                         const expectedAttachment = {
                             name: 'testfilename.pdf',
                             source: 'dropbox',
@@ -4333,6 +4606,94 @@ if (_isMainTestFile) suite('Users', function () {
                         assert.equal(listAttachment.source, attachment.source);
                         assert.equal(listAttachment.size, attachment.size);
                         assert.equal(listAttachment.creator.id, creator.id);
+                    });
+                });
+
+                suite('BOLA / Cross-topic & Non-Author', function () {
+                    let victimAgent;
+                    let attackerAgent;
+                    let victim;
+                    let attacker;
+                    let victimTopic;
+                    let victimIdeation;
+                    let victimIdea;
+                    let attackerTopic;
+                    let attackerIdeation;
+                    let attackerIdea;
+                    let victimAttachment;
+                    let uploadedFilePath;
+
+                    setup(async function () {
+                        victimAgent = request.agent(app);
+                        attackerAgent = request.agent(app);
+                        victim = await userLib.createUserAndLogin(victimAgent);
+                        attacker = await userLib.createUserAndLogin(attackerAgent);
+
+                        victimTopic = (await topicLib.topicCreate(victimAgent, victim.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        victimIdeation = (await ideationCreate(victimAgent, victim.id, victimTopic.id, 'Victim ideation')).body.data;
+                        await topicLib.topicUpdate(victimAgent, victim.id, victimTopic.id, Topic.STATUSES.ideation);
+                        victimIdea = (await ideationIdeaCreate(victimAgent, victim.id, victimTopic.id, victimIdeation.id, 'Victim idea', 'Desc', null, 'published')).body.data;
+
+                        attackerTopic = (await topicLib.topicCreate(attackerAgent, attacker.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
+                        attackerIdeation = (await ideationCreate(attackerAgent, attacker.id, attackerTopic.id, 'Attacker ideation')).body.data;
+                        await topicLib.topicUpdate(attackerAgent, attacker.id, attackerTopic.id, Topic.STATUSES.ideation);
+                        attackerIdea = (await ideationIdeaCreate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, 'Attacker idea', 'Desc', null, 'published')).body.data;
+
+                        victimAttachment = (await uploadAttachmentFile(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, {
+                            name: 'victim-idea-secret.txt',
+                            source: 'upload',
+                            type: '.txt',
+                            size: 1000,
+                            file: path.join(__dirname, '/uploads/test.txt')
+                        })).body.data;
+                        uploadedFilePath = path.join(__dirname, '../../public', new URL(victimAttachment.link).pathname);
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    teardown(async function () {
+                        if (victimAttachment && await Attachment.findByPk(victimAttachment.id)) {
+                            await ideaAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimAttachment.id);
+                        }
+                    });
+
+                    test('Fail - 404 - confused deputy cannot PUT, DELETE, GET, or list foreign idea attachment via own topic', async function () {
+                        await _ideaAttachmentUpdate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimAttachment.id, 'pwned', 404);
+                        await _ideaAttachmentDelete(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimAttachment.id, 404);
+                        await _ideaAttachmentRead(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimAttachment.id, 404);
+                        await _ideaAttachmentListUnauth(request.agent(app), attackerTopic.id, attackerIdeation.id, victimIdea.id, 404);
+
+                        const dbAttachment = await Attachment.findByPk(victimAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-idea-secret.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    test('Fail - 403 - same-topic read member who is not idea author cannot POST, PUT, or DELETE idea attachment', async function () {
+                        await memberLib.topicMemberUsersCreate(victimTopic.id, [{
+                            userId: attacker.id,
+                            level: TopicMemberUser.LEVELS.read
+                        }]);
+
+                        await _ideaAttachmentAdd(
+                            attackerAgent,
+                            attacker.id,
+                            victimTopic.id,
+                            victimIdeation.id,
+                            victimIdea.id,
+                            'evil.pdf',
+                            'https://www.dropbox.com/s/6schppqdg5qfofe/Getting%20Started.pdf?dl=0',
+                            'dropbox',
+                            '.pdf',
+                            100,
+                            403
+                        );
+                        await _ideaAttachmentUpdate(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimAttachment.id, 'pwned', 403);
+                        await _ideaAttachmentDelete(attackerAgent, attacker.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimAttachment.id, 403);
+
+                        const dbAttachment = await Attachment.findByPk(victimAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-idea-secret.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
                     });
                 });
             });
@@ -5418,7 +5779,7 @@ if (_isMainTestFile) suite('Users', function () {
                         const topic = (await topicLib.topicCreate(agent, user.id, null)).body.data;
                         const ideation = (await ideationCreate(agent, user.id, topic.id, 'TEST ideation', null, true)).body.data;
                         await topicLib.topicUpdate(agent, user.id, topic.id, Topic.STATUSES.ideation);
-                        idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST')).body.data;
+                        const idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST')).body.data;
                         const resBody = (await _ideationIdeaCommentCreate(agent, user.id, topic.id, ideation.id, idea.id, null, null, Comment.TYPES.pro, 'subject', 'text', 403)).body;
                         const resBodyExpected = {
                             status: {
@@ -5685,7 +6046,7 @@ if (_isMainTestFile) suite('Users', function () {
                 suite('Read', function () {
                     let attachment;
 
-                    suiteSetup(async function () {
+                    setup(async function () {
                         const expectedAttachment = {
                             name: 'testfilename.pdf',
                             source: 'dropbox',
@@ -5985,6 +6346,64 @@ if (_isMainTestFile) suite('Users', function () {
                         assert.equal(listAttachment.source, attachment.source);
                         assert.equal(listAttachment.size, attachment.size);
                         assert.equal(listAttachment.creator.id, null);
+                    });
+                });
+
+                suite('BOLA / Cross-topic & Non-Author', function () {
+                    let victimAgent;
+                    let attackerAgent;
+                    let victim;
+                    let attacker;
+                    let victimTopic;
+                    let victimIdeation;
+                    let victimIdea;
+                    let attackerTopic;
+                    let attackerIdeation;
+                    let attackerIdea;
+                    let victimAttachment;
+                    let uploadedFilePath;
+
+                    setup(async function () {
+                        victimAgent = request.agent(app);
+                        attackerAgent = request.agent(app);
+                        victim = await userLib.createUserAndLogin(victimAgent);
+                        attacker = await userLib.createUserAndLogin(attackerAgent);
+
+                        victimTopic = (await topicLib.topicCreate(victimAgent, victim.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        victimIdeation = (await ideationCreate(victimAgent, victim.id, victimTopic.id, 'Victim anon ideation', null, false, true)).body.data;
+                        await topicLib.topicUpdate(victimAgent, victim.id, victimTopic.id, Topic.STATUSES.ideation);
+                        victimIdea = (await ideationIdeaCreate(victimAgent, victim.id, victimTopic.id, victimIdeation.id, 'Victim anon idea', 'Desc', null, 'published')).body.data;
+
+                        attackerTopic = (await topicLib.topicCreate(attackerAgent, attacker.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
+                        attackerIdeation = (await ideationCreate(attackerAgent, attacker.id, attackerTopic.id, 'Attacker ideation')).body.data;
+                        await topicLib.topicUpdate(attackerAgent, attacker.id, attackerTopic.id, Topic.STATUSES.ideation);
+                        attackerIdea = (await ideationIdeaCreate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, 'Attacker idea', 'Desc', null, 'published')).body.data;
+
+                        victimAttachment = (await uploadAttachmentFile(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, {
+                            name: 'victim-anon-secret.txt',
+                            source: 'upload',
+                            type: '.txt',
+                            size: 1000,
+                            file: path.join(__dirname, '/uploads/test.txt')
+                        })).body.data;
+                        uploadedFilePath = path.join(__dirname, '../../public', new URL(victimAttachment.link).pathname);
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    teardown(async function () {
+                        if (victimAttachment && await Attachment.findByPk(victimAttachment.id)) {
+                            await ideaAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimIdeation.id, victimIdea.id, victimAttachment.id);
+                        }
+                    });
+
+                    test('Fail - 404 - confused deputy cannot PUT or DELETE foreign anonymous idea attachment via own topic', async function () {
+                        await _ideaAttachmentUpdate(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimAttachment.id, 'pwned', 404);
+                        await _ideaAttachmentDelete(attackerAgent, attacker.id, attackerTopic.id, attackerIdeation.id, attackerIdea.id, victimAttachment.id, 404);
+
+                        const dbAttachment = await Attachment.findByPk(victimAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-anon-secret.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
                     });
                 });
             });

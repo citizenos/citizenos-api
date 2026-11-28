@@ -142,6 +142,46 @@ Do after Phase 2 services exist.
 
 ---
 
+## Phase 5 — Synchronization & Structural Completion
+
+### 5.1 Sync master and prod into development
+- [x] Merge `origin/prod` (and `origin/master`) into `development` to sync:
+  - Etherpad client & sync fix (`b77a321f`)
+  - OAuth partner redirect & cookie path consistency (`9377988e`)
+  - Discussion comment vote routes (`75ff67f8` / `0a948c06`)
+  - Group admin email visibility in members list (`80fa7bc3` / `7fba1da8`)
+- [x] Run test suite and lint to verify zero regressions on `development`
+
+### 5.2 Cleanup dead code and lingering backups
+- [ ] Remove `routes/api/activity.js.bak`
+- [ ] Review and clean up `test-archive/` directory
+
+### 5.3 Modularize `routes/api/auth.js` (1263 lines)
+- [ ] Split `routes/api/auth.js` into modular routes:
+  - `routes/api/auth/index.js` — core login/logout/status
+  - `routes/api/auth/oauth.js` — Google / Facebook partner OAuth
+  - `routes/api/auth/eid.js` — Smart-ID, Mobiil-ID, Web-EID flows
+- [ ] Extract auth business logic into `services/auth.js`
+
+### 5.4 Further decompose route index files & services
+- [ ] Refactor remaining monolithic logic from `routes/api/topic/index.js` (2585 lines) into `services/topic.js`
+- [ ] Modularize `routes/api/vote.js` (539 lines)
+- [ ] Finish and commit log masking (`maskLogData`) work
+
+### 5.5 Security: Fix Broken Object-Level Authorization (BOLA / CWE-639 / Confused Deputy) in Attachment Endpoints
+- [x] **Fix Ideation Comment Attachments (`routes/api/ideation/comments.js`, `services/comments.js`):**
+  - Add missing `commentsLib.isCommentCreator()` guard to PUT and DELETE attachment routes.
+  - In `deleteCommentAttachment`, `updateCommentAttachment`, and `readAttachment`, verify that `attachmentId` belongs to `commentId`, which belongs to `ideaId` and `topicId`, and enforce that caller is the author or topic admin.
+- [x] **Fix Ideation Idea Attachments (`routes/api/ideation/attachments.js`):**
+  - In `DELETE /api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId`, replace flawed `userId !== req.params.userId` check with `idea.authorId === userId` (or topic admin), and verify `attachment.Ideas[0].id === req.params.ideaId`.
+- [x] **Systematic BOLA Audit Across All Sub-Resources:**
+  - Audit `routes/api/topic/attachments.js` and `routes/api/discussion.js` attachments/comments to ensure no other endpoints allow operating on foreign IDs via caller-controlled parent IDs.
+  - Review public/unauthenticated attachment list endpoints to prevent unintended resource ID enumeration.
+- [x] **Automated Regression & Security Tests:**
+  - Write test cases verifying that user B cannot delete or modify user A's attachment by providing user B's topicId in the URL path.
+
+---
+
 ## Tracking
 
 | Phase | Tasks | Done |
@@ -150,4 +190,5 @@ Do after Phase 2 services exist.
 | 2 — Entity Services | 14 | 14 |
 | 3 — Route Cleanup | 7 | 7 |
 | 4 — Quality | 4 | 4 |
-| **Total** | **30** | **30** |
+| 5 — Sync & Security Completion | 12 | 6 |
+| **Total** | **42** | **36** |

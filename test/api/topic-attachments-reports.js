@@ -1404,6 +1404,7 @@ const Moderator = models.Moderator;
 const GroupMemberUser = models.GroupMemberUser;
 
 const Topic = models.Topic;
+const Attachment = models.Attachment;
 const TopicMemberUser = models.TopicMemberUser;
 const TopicMemberGroup = models.TopicMemberGroup;
 const TopicInviteUser = models.TopicInviteUser;
@@ -1542,7 +1543,7 @@ if (_isMainTestFile) suite('Users', function () {
             suite('Read', function () {
                 let attachment;
 
-                suiteSetup(async function () {
+                setup(async function () {
                     const expectedAttachment = {
                         name: 'testfilename.pdf',
                         source: 'dropbox',
@@ -1821,6 +1822,55 @@ if (_isMainTestFile) suite('Users', function () {
                     assert.equal(listAttachment.source, attachment.source);
                     assert.equal(listAttachment.size, attachment.size);
                     assert.equal(listAttachment.creator.id, creator.id);
+                });
+            });
+
+            suite('BOLA / Cross-topic', function () {
+                let victimAgent;
+                let attackerAgent;
+                let victim;
+                let attacker;
+                let victimTopic;
+                let attackerTopic;
+                let victimAttachment;
+                let uploadedFilePath;
+
+                setup(async function () {
+                    victimAgent = request.agent(app);
+                    attackerAgent = request.agent(app);
+                    victim = await userLib.createUserAndLogin(victimAgent);
+                    attacker = await userLib.createUserAndLogin(attackerAgent);
+
+                    victimTopic = (await topicCreate(victimAgent, victim.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.private)).body.data;
+                    attackerTopic = (await topicCreate(attackerAgent, attacker.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+
+                    victimAttachment = (await uploadAttachmentFile(victimAgent, victim.id, victimTopic.id, {
+                        name: 'victim-topic.txt',
+                        source: 'upload',
+                        type: '.txt',
+                        size: 1000,
+                        file: path.join(__dirname, '/uploads/test.txt')
+                    })).body.data;
+                    uploadedFilePath = path.join(__dirname, '../../public', new URL(victimAttachment.link).pathname);
+                    assert.isTrue(fs.existsSync(uploadedFilePath));
+                });
+
+                teardown(async function () {
+                    if (victimAttachment && await Attachment.findByPk(victimAttachment.id)) {
+                        await topicAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimAttachment.id);
+                    }
+                });
+
+                test('Fail - 404 - confused deputy cannot PUT, DELETE, or GET foreign topic attachment via own topic', async function () {
+                    await _topicAttachmentUpdate(attackerAgent, attacker.id, attackerTopic.id, victimAttachment.id, 'pwned', 404);
+                    await _topicAttachmentDelete(attackerAgent, attacker.id, attackerTopic.id, victimAttachment.id, 404);
+                    await _topicAttachmentRead(attackerAgent, attacker.id, attackerTopic.id, victimAttachment.id, 404);
+                    await _topicAttachmentReadUnauth(request.agent(app), attackerTopic.id, victimAttachment.id, 404);
+
+                    const dbAttachment = await Attachment.findByPk(victimAttachment.id);
+                    assert.isNotNull(dbAttachment);
+                    assert.equal(dbAttachment.name, 'victim-topic.txt');
+                    assert.isTrue(fs.existsSync(uploadedFilePath));
                 });
             });
         });
