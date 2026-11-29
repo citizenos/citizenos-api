@@ -33,12 +33,19 @@ module.exports = function (app) {
         }
 
         const data = req.body;
-        const redirectSuccess = data.redirectSuccess || urlLib.getFe();
-        
+        const redirectSuccess = urlLib.validateRedirectUrl(data.redirectSuccess, urlLib.getFe());
+        const passwordUpdateRequested = Boolean(!req.user.partnerId && data.password && data.newPassword);
+
         try {
             const updatedUser = await userService.updateUser(user, data, req.user.partnerId, redirectSuccess);
             if (!updatedUser) {
                 return res.ok();
+            }
+            if (passwordUpdateRequested) {
+                const authHelpers = app.get('authHelpers');
+                if (authHelpers && authHelpers.setAuthCookie) {
+                    authHelpers.setAuthCookie(req, res, updatedUser.id);
+                }
             }
             return res.ok(updatedUser.toJSON());
         } catch (err) {
@@ -113,9 +120,22 @@ module.exports = function (app) {
     /**
      * Get UserConnections
      */
-    app.get('/api/users/:userId/userconnections', asyncMiddleware(async function (req, res) {
+    app.get('/api/users/:userId/userconnections', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
+        const targetParam = req.params.userId;
+        const callerId = req.user.userId;
+        let matchesCaller = targetParam === 'self' || targetParam === callerId;
+        if (!matchesCaller && targetParam && targetParam.includes('@')) {
+            const caller = await userService.getUser(callerId);
+            if (caller && caller.email && caller.email.toLowerCase() === targetParam.toLowerCase()) {
+                matchesCaller = true;
+            }
+        }
+        if (!matchesCaller) {
+            return res.forbidden();
+        }
+
         try {
-            const userConnections = await userService.getUserConnections(req.params.userId);
+            const userConnections = await userService.getUserConnections(callerId);
             if (!userConnections) {
                 return res.notFound();
             }
@@ -145,10 +165,10 @@ module.exports = function (app) {
         }
     });
 
-    app.post('/api/users/:userId/userconnections/:connection', asyncMiddleware(async function (req, res) {
+    app.post('/api/users/:userId/userconnections/:connection', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
         const connection = req.params.connection;
         const token = req.body.token;
-        const cert = req.headers['x-ssl-client-cert'] || req.body.cert;
+        const cert = req.headers['x-ssl-client-cert'] || req.body.unverifiedCertificate || req.body.cert;
         const timeoutMs = req.query.timeoutMs || 5000;
 
         if (!UserConnection.CONNECTION_IDS[connection]) {

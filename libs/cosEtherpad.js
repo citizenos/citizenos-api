@@ -312,8 +312,9 @@ module.exports = function (app) {
 
     const _getTopicInlineCommentReplies = async (topicId, userId, name) => {
         const token = _createToken(userId, name);
-        const options = config.services.etherpad;
-        options.rootPath = '/p/:pad/0/'.replace(':pad', topicId);
+        const options = Object.assign({}, config.services.etherpad, {
+            rootPath: '/p/:pad/0/'.replace(':pad', topicId)
+        });
         const etherpadClient = require('etherpad-lite-client').connect(options);
 
         return new Promise((resolve, reject) => {
@@ -335,8 +336,9 @@ module.exports = function (app) {
 
     const _getTopicInlineComments = async (topicId, userId, name) => {
         const token = _createToken(userId, name);
-        const options = config.services.etherpad;
-        options.rootPath = '/p/:pad/1.2.15/'.replace(':pad', topicId);
+        const options = Object.assign({}, config.services.etherpad, {
+            rootPath: '/p/:pad/1.2.15/'.replace(':pad', topicId)
+        });
         const etherpadClient = require('etherpad-lite-client').connect(options);
 
         return new Promise((resolve, reject) => {

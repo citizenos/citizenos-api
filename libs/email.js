@@ -337,13 +337,15 @@ module.exports = function (app) {
 
     const _sendHelpRequest = async (debugData) => {
         const template = resolveTemplate('helpRequest');
+        const safeReplyTo = typeof debugData?.email === 'string'
+            ? debugData.email.replace(/[\r\n]/g, '')
+            : undefined;
         const emailOptions = Object.assign(
             _.cloneDeep(EMAIL_OPTIONS_DEFAULT), // Deep clone to guarantee no funky business messing with the class level defaults, cant use Object.assign({}.. as this is not a deep clone.
             {
                 subject: 'Help request',
-                to: ['support@citizenos.com'],
-                replyTo: debugData.email,
-                from: "no-reply@citizenos.com",
+                to: [config.email.supportTo || 'support@citizenos.com'],
+                replyTo: safeReplyTo,
                 linkedData: {
                     translations: template.translations,
                 },
@@ -351,8 +353,11 @@ module.exports = function (app) {
             }
         );
 
-        Object.keys(debugData).forEach((key) => {
-            emailOptions[key] = debugData[key];
+        const ALLOWED_HELP_FIELDS = ['email', 'description', 'userAgent', 'platform', 'height', 'width', 'location', 'userId'];
+        ALLOWED_HELP_FIELDS.forEach((key) => {
+            if (debugData && Object.prototype.hasOwnProperty.call(debugData, key) && debugData[key] !== undefined) {
+                emailOptions[key] = debugData[key];
+            }
         });
 
         // https://github.com/bevacqua/campaign#email-sending-option
@@ -360,7 +365,7 @@ module.exports = function (app) {
     }
 
     /**
-     * Send help request email
+     * Send feedback email
      */
 
     const _sendFeedback = async (data) => {
@@ -369,8 +374,7 @@ module.exports = function (app) {
             _.cloneDeep(EMAIL_OPTIONS_DEFAULT), // Deep clone to guarantee no funky business messing with the class level defaults, cant use Object.assign({}.. as this is not a deep clone.
             {
                 subject: 'Feedback',
-                to: ['support@citizenos.com'],
-                from: "no-reply@citizenos.com",
+                to: [config.email.feedbackTo || 'support@citizenos.com'],
                 linkedData: {
                     translations: template.translations,
                 },
@@ -410,7 +414,6 @@ module.exports = function (app) {
                 {
                     subject: template.translations.ACCOUNT_VERIFICATION.SUBJECT,
                     to: user.email,
-                    from: "no-reply@citizenos.com",
                     //Placeholders
                     toUser: user,
                     linkVerify: linkVerify
@@ -450,7 +453,6 @@ module.exports = function (app) {
                 {
                     subject: template.translations.PASSWORD_RESET.SUBJECT,
                     to: user.email,
-                    from: "no-reply@citizenos.com",
                     //Placeholders..
                     toUser: user,
                     linkReset: urlLib.getFe('/account/password/reset/:passwordResetCode', { passwordResetCode: passwordResetCode }, { email: user.email })

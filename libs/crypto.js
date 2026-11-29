@@ -26,6 +26,94 @@ const HASH_TYPES = {
 const crypto = require('crypto');
 const base64url = require('base64-url');
 
+const SCRYPT_PREFIX = 'scrypt$';
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
+
+/**
+ * Constant-time equality comparison for strings.
+ *
+ * @param {string} a First value
+ * @param {string} b Second value
+ * @returns {boolean}
+ */
+const _safeEqual = function (a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') {
+        return false;
+    }
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    const digestA = crypto.createHash('sha256').update(bufA).digest();
+    const digestB = crypto.createHash('sha256').update(bufB).digest();
+
+    return crypto.timingSafeEqual(digestA, digestB) && bufA.length === bufB.length;
+};
+
+/**
+ * Check whether a stored hash uses salted scrypt format.
+ *
+ * @param {string} storedHash
+ * @returns {boolean}
+ */
+const _isScryptHash = function (storedHash) {
+    return typeof storedHash === 'string' && storedHash.startsWith(SCRYPT_PREFIX);
+};
+
+/**
+ * Check whether a stored hash is a legacy unsalted hash needing re-hash on login.
+ *
+ * @param {string} storedHash
+ * @returns {boolean}
+ */
+const _isLegacyPasswordHash = function (storedHash) {
+    return Boolean(storedHash && typeof storedHash === 'string' && !_isScryptHash(storedHash));
+};
+
+/**
+ * Hash a password using salted scrypt.
+ *
+ * @param {string} password Plaintext password
+ * @returns {string|null}
+ */
+const _hashPassword = function (password) {
+    if (password === null || password === undefined) {
+        return null;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(String(password), salt, SCRYPT_KEYLEN, SCRYPT_PARAMS).toString('hex');
+
+    return `${SCRYPT_PREFIX}${salt}$${derived}`;
+};
+
+/**
+ * Verify a plaintext password against either scrypt or legacy SHA-256 hash.
+ *
+ * @param {string} password Plaintext password
+ * @param {string} storedHash Stored password hash
+ * @returns {boolean}
+ */
+const _verifyPassword = function (password, storedHash) {
+    if (typeof password !== 'string' || typeof storedHash !== 'string' || !storedHash) {
+        return false;
+    }
+
+    if (_isScryptHash(storedHash)) {
+        const parts = storedHash.split('$');
+        if (parts.length !== 3) {
+            return false;
+        }
+        const salt = parts[1];
+        const expectedHex = parts[2];
+        const expectedBuf = Buffer.from(expectedHex, 'hex');
+        const derivedBuf = crypto.scryptSync(password, salt, expectedBuf.length, SCRYPT_PARAMS);
+
+        return expectedBuf.length === derivedBuf.length && crypto.timingSafeEqual(derivedBuf, expectedBuf);
+    }
+
+    const legacyHash = _getHash(password, 'sha256');
+    return _safeEqual(legacyHash, storedHash);
+};
+
 /**
  * Get a hash of string
  *
@@ -84,7 +172,7 @@ const _isHexString = function (string) {
 };
 
 /**
- * Find out out the type of hash
+ * Find out the type of hash
  *
  * Port from CertificateHelper bundled with DigiDocService sample application
  *
@@ -113,28 +201,53 @@ const _getHashType = function (hash) {
     return null;
 };
 
-const algorithm = 'aes-256-ctr';
-const IV_LENGTH = 16;
+const LEGACY_ALGORITHM = 'aes-256-ctr';
+const GCM_ALGORITHM = 'aes-256-gcm';
+const GCM_IV_LENGTH = 12;
+const GCM_PREFIX = 'gcm';
 
+const _deriveAesKey = (secret) => {
+    return crypto.createHash('sha256').update(String(secret)).digest();
+};
 
 const _encrypt = (secret, data) => {
-    let key = crypto.createHash('sha256').update(String(secret)).digest('base64');
-    let iv = crypto.randomBytes(IV_LENGTH);
-    let cipher = crypto.createCipheriv(algorithm, Buffer.from(key, 'base64'), iv);
-    let encrypted = cipher.update(JSON.stringify(data));
-    encrypted = Buffer.concat([encrypted, cipher.final()]);
+    const key = _deriveAesKey(secret);
+    const iv = crypto.randomBytes(GCM_IV_LENGTH);
+    const cipher = crypto.createCipheriv(GCM_ALGORITHM, key, iv);
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
 
-    return iv.toString('hex') + ':' + encrypted.toString('hex');
+    return `${GCM_PREFIX}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
 };
 
 const _decrypt = (secret, data) => {
-    let key = crypto.createHash('sha256').update(String(secret)).digest('base64');
-    let textParts = data.split(':');
-    let iv = Buffer.from(textParts.shift(), 'hex');
-    let encryptedText = Buffer.from(textParts.join(':'), 'hex');
-    let decipher = crypto.createDecipheriv(algorithm, Buffer.from(key, 'base64'), iv);
-    let decrypted = decipher.update(encryptedText);
-    decrypted = Buffer.concat([decrypted, decipher.final()]);
+    if (!data || typeof data !== 'string') {
+        throw new Error('Invalid encrypted payload');
+    }
+
+    if (data.startsWith(`${GCM_PREFIX}:`)) {
+        const parts = data.split(':');
+        if (parts.length !== 4) {
+            throw new Error('Malformed encrypted payload');
+        }
+        const key = _deriveAesKey(secret);
+        const iv = Buffer.from(parts[1], 'hex');
+        const authTag = Buffer.from(parts[2], 'hex');
+        const ciphertext = Buffer.from(parts[3], 'hex');
+        const decipher = crypto.createDecipheriv(GCM_ALGORITHM, key, iv);
+        decipher.setAuthTag(authTag);
+        const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+
+        return JSON.parse(decrypted.toString('utf8'));
+    }
+
+    // Legacy AES-256-CTR fallback for reading pre-upgrade tokens during rotation
+    const keyBase64 = crypto.createHash('sha256').update(String(secret)).digest('base64');
+    const textParts = data.split(':');
+    const iv = Buffer.from(textParts.shift(), 'hex');
+    const encryptedText = Buffer.from(textParts.join(':'), 'hex');
+    const decipher = crypto.createDecipheriv(LEGACY_ALGORITHM, Buffer.from(keyBase64, 'base64'), iv);
+    const decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
 
     return JSON.parse(decrypted.toString());
 };
@@ -144,5 +257,10 @@ module.exports = {
     getAtHash: _getAtHash,
     getHashType: _getHashType,
     encrypt: _encrypt,
-    decrypt: _decrypt
+    decrypt: _decrypt,
+    safeEqual: _safeEqual,
+    isScryptHash: _isScryptHash,
+    isLegacyPasswordHash: _isLegacyPasswordHash,
+    hashPassword: _hashPassword,
+    verifyPassword: _verifyPassword
 };

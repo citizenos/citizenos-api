@@ -3,7 +3,7 @@
 module.exports = function (app) {
     const loginCheck = app.get('middleware.loginCheck');
     const topicService = app.get('topicService');
-    const groupLib = require('./group')(app);
+    const { hasGroupPermission } = app.get('permissionsService');
     const activityService = app.get('activityService');
     const models = app.get('models');
     const TopicMemberUser = models.TopicMemberUser;
@@ -49,7 +49,7 @@ module.exports = function (app) {
         return activityService.groupActivitiesList(req, res, next, 'public');
     });
 
-    app.get('/api/users/:userId/groups/:groupId/activities', loginCheck(['partner']), groupLib.hasPermission(GroupMemberUser.LEVELS.read, true), function (req, res, next) {
+    app.get('/api/users/:userId/groups/:groupId/activities', loginCheck(['partner']), hasGroupPermission(GroupMemberUser.LEVELS.read, true), function (req, res, next) {
         return activityService.groupActivitiesList(req, res, next, null);
     });
 
@@ -57,7 +57,7 @@ module.exports = function (app) {
         return activityService.groupUnreadActivitiesCount(req, res, next, 'public');
     });
 
-    app.get('/api/users/:userId/groups/:groupId/activities/unread', loginCheck(['partner']), groupLib.hasPermission(GroupMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/groups/:groupId/activities/unread', loginCheck(['partner']), hasGroupPermission(GroupMemberUser.LEVELS.read, true), async (req, res, next) => {
         return activityService.groupUnreadActivitiesCount(req, res, next, null);
     });
 

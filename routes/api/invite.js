@@ -65,10 +65,6 @@ module.exports = function (app) {
 
         // User does not exist or was created via invite and the signup has not been completed.
         if (!userByEmail || (!userByEmail.password && userByEmail.source === User.SOURCES.citizenos && !userByEmail.UserConnections.length)) {
-            if (userByEmail) {
-                userByEmail.emailIsVerified = true;
-                await userByEmail.save({fields: ['emailIsVerified'], validate: false}); //By using the invite link we can confirm the user as owner to this e-mail
-            }
             const redirectUrl = urlLib.getFe('/account/login', null, {email: email, redirectSuccess: objectUrl || ''});
 
             return res.redirect(302, redirectUrl);

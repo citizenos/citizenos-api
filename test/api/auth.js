@@ -1,9 +1,6 @@
 'use strict';
 const _isMainTestFile = process.argv.some(arg => arg.endsWith(require('path').basename(__filename))) || process.argv.includes('test') || process.argv.includes('test/');
 
-process.env.ENABLE_RATE_LIMIT = 'true';
-
-
 /**
  * Log in - call '/api/auth/login' API endpoint
  *
@@ -269,7 +266,7 @@ const logout = async function (agent) {
  * @return {void}
  */
 
-const _signup = async function (agent, email, password, language, preferences, name, company, expectedHttpCode) {
+const _signup = async function (agent, email, password, language, preferences, name, company, expectedHttpCode, inviteId) {
     const path = '/api/auth/signup';
 
     return agent
@@ -281,14 +278,15 @@ const _signup = async function (agent, email, password, language, preferences, n
             language,
             preferences,
             name,
-            company
+            company,
+            inviteId
         })
         .expect(expectedHttpCode)
         .expect('Content-Type', /json/);
 };
 
-const signup = async function (agent, email, password, language, preferences, name, company) {
-    return _signup(agent, email, password, language, preferences, name, company, 200);
+const signup = async function (agent, email, password, language, preferences, name, company, inviteId) {
+    return _signup(agent, email, password, language, preferences, name, company, 200, inviteId);
 };
 
 /**
@@ -561,23 +559,64 @@ if (_isMainTestFile) suite('Auth', function () {
 
             test('Fail - Too Many Requests', async function () {
                 this.timeout(120000);
-
                 const emailRateLimit = 'test_expressRateLimitInput_' + uuid.v4() + '@test.ee';
                 await userLib.createUser(agent, emailRateLimit, password, null);
 
-                const maxRequests = 10;
+                const prevRateLimit = process.env.ENABLE_RATE_LIMIT;
+                process.env.ENABLE_RATE_LIMIT = 'true';
+                const forwardedIp = `${Math.floor(Math.random() * 200) + 10}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 
-                for (let i = 1; i <= maxRequests; i++) {
-                    await login(agent, emailRateLimit, password);
+                try {
+                    const maxRequests = 10;
+
+                    for (let i = 1; i <= maxRequests; i++) {
+                        await agent
+                            .post('/api/auth/login')
+                            .set('X-Forwarded-For', forwardedIp)
+                            .set('Content-Type', 'application/json')
+                            .send({ email: emailRateLimit, password })
+                            .expect(200);
+                    }
+
+                    await agent
+                        .post('/api/auth/login')
+                        .set('X-Forwarded-For', forwardedIp)
+                        .set('Content-Type', 'application/json')
+                        .send({ email: emailRateLimit, password })
+                        .expect(429);
+                    await agent
+                        .post('/api/auth/login')
+                        .set('X-Forwarded-For', forwardedIp)
+                        .set('Content-Type', 'application/json')
+                        .send({ email: emailRateLimit, password })
+                        .expect(429);
+                    await agent
+                        .post('/api/auth/login')
+                        .set('X-Forwarded-For', forwardedIp)
+                        .set('Content-Type', 'application/json')
+                        .send({ email: ' ' + emailRateLimit + ' ', password })
+                        .expect(400);
+                    await agent
+                        .post('/api/auth/login')
+                        .set('X-Forwarded-For', forwardedIp)
+                        .set('Content-Type', 'application/json')
+                        .send({ email: emailRateLimit + '\\n', password })
+                        .expect(400);
+
+                    // Make sure the rate limit does not do funky things for other inputs
+                    await agent
+                        .post('/api/auth/login')
+                        .set('X-Forwarded-For', forwardedIp)
+                        .set('Content-Type', 'application/json')
+                        .send({ email, password })
+                        .expect(200);
+                } finally {
+                    if (prevRateLimit === undefined) {
+                        delete process.env.ENABLE_RATE_LIMIT;
+                    } else {
+                        process.env.ENABLE_RATE_LIMIT = prevRateLimit;
+                    }
                 }
-
-                await _login(agent, emailRateLimit, password, 429);
-                await _login(agent, emailRateLimit, password, 429);
-                await _login(agent, ' ' + emailRateLimit + ' ', password, 400);
-                await _login(agent, emailRateLimit + '\\n', password, 400);
-
-                // Make sure the rate limit does not do funky things for other inputs
-                await login(agent, email, password);
             });
         });
 
@@ -1310,19 +1349,17 @@ if (_isMainTestFile) suite('Auth', function () {
             const email = 'test_' + uuid.v4() + '@test.ee';
             const password = 'Test123';
 
-            const user = (await signup(agent, email, password, null)).body.data;
-            assert.equal(user.email, email);
-            assert.property(user, 'id');
-            assert.notProperty(user, 'password');
-            assert.notProperty(user, 'emailIsVerified');
-            assert.notProperty(user, 'emailVerificationCode');
-            assert.notProperty(user, 'passwordResetCode');
-            assert.notProperty(user, 'createdAt');
-            assert.notProperty(user, 'updatedAt');
-            assert.notProperty(user, 'deletedAt');
+            const res = (await signup(agent, email, password, null)).body;
+            assert.equal(res.status.code, 20000);
+            assert.isUndefined(res.data);
+
+            const userInDb = await User.findOne({ where: { email: email.toLowerCase() } });
+            assert.isNotNull(userInDb);
+            assert.equal(userInDb.email, email.toLowerCase());
+            assert.isTrue(cryptoLib.isScryptHash(userInDb.password));
         });
 
-        test('Success - invited user - User with NULL password in DB should be able to sign up if the User source is citizenos', async function () {
+        test('Success - invited user - User with NULL password in DB can sign up only with valid inviteId when source is citizenos', async function () {
             // Users with NULL password are created on User invite
             const agent = request.agent(app);
 
@@ -1332,18 +1369,42 @@ if (_isMainTestFile) suite('Auth', function () {
             const company = 'Test company';
             const language = 'et';
 
+            const creator = await User.create({
+                email: 'inviter_' + uuid.v4() + '@test.ee',
+                password: 'Password1',
+                name: 'Inviter',
+                source: User.SOURCES.citizenos,
+                emailIsVerified: true
+            });
+            const topic = await models.Topic.create({
+                title: 'Invite Claim Topic',
+                creatorId: creator.id,
+                padUrl: 'https://pad.test/p/' + uuid.v4()
+            });
             const user = await User.create({
                 email: email,
                 password: null,
                 name: email,
                 source: User.SOURCES.citizenos
             });
+            const invite = await models.TopicInviteUser.create({
+                topicId: topic.id,
+                creatorId: creator.id,
+                userId: user.id,
+                level: models.TopicMemberUser.LEVELS.read
+            });
 
-            const userSignedup = (await signup(agent, user.email, password, language, null, name, company)).body.data;
-            assert.equal(userSignedup.user.email, email);
-            assert.equal(userSignedup.user.language, language);
-            assert.equal(userSignedup.user.name, name);
-            assert.equal(userSignedup.user.company, company);
+            const resBody = (await signup(agent, user.email, password, language, null, name, company, invite.id)).body;
+            assert.equal(resBody.status.code, 20000);
+            assert.equal(resBody.data.user.id, user.id);
+
+            const userInDb = await User.findOne({ where: { id: user.id } });
+            assert.equal(userInDb.email, email.toLowerCase());
+            assert.equal(userInDb.language, language);
+            assert.equal(userInDb.name, name);
+            assert.equal(userInDb.company, company);
+            assert.isTrue(userInDb.emailIsVerified);
+            assert.isTrue(await cryptoLib.verifyPassword(password, userInDb.password));
         });
 
         test('Success - invited user - User with NULL password and source != citizenos should NOT be able to change password', async function () {

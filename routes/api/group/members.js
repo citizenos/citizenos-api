@@ -12,6 +12,7 @@ module.exports = function (app) {
     const loginCheck = app.get('middleware.loginCheck');
     const asyncMiddleware = app.get('middleware.asyncMiddleware');
 
+    const Group = models.Group;
     const GroupMemberUser = models.GroupMemberUser;
     const groupService = app.get('groupService');
 
@@ -20,9 +21,23 @@ module.exports = function (app) {
      */
     app.get('/api/groups/:groupId/members/users', asyncMiddleware(async function (req, res) {
         const groupId = req.params.groupId;
+        const group = await Group.findOne({
+            where: {
+                id: groupId,
+                visibility: Group.VISIBILITY.public
+            },
+            attributes: ['id']
+        });
+        if (!group) {
+            return res.notFound();
+        }
+
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
 
         const order = req.query.order;
@@ -31,32 +46,7 @@ module.exports = function (app) {
             sortOrder = 'ASC';
         }
 
-        let include = req.query.include;
-        if (include && !Array.isArray(include)) {
-            include = [include];
-        }
-        let join = '';
-        if (include) {
-            if (include.indexOf('invite') > -1) {
-                join += `
-                UNION
-                SELECT
-                    u.id,
-                    u.name,
-                    u.company,
-                    u."imageUrl",
-                    giu.level::text,
-                    to_jsonb(giu) as invite
-                FROM "GroupInviteUsers" giu
-                JOIN "Users" u ON u.id = giu."userId"
-                LEFT JOIN "GroupMemberUsers" gmu ON gmu."userId" = giu."userId"
-                LEFT JOIN "UserConnections" uc ON (uc."userId" = giu."userId" AND uc."connectionId" = 'esteid')
-                WHERE giu."groupId" = :groupId AND giu."deletedAt" IS NULL AND giu."expiresAt" > NOW() AND gmu."userId" IS NULL
-                GROUP BY giu.id, giu."creatorId", giu.level, giu."groupId", u.id
-                `;
-
-            }
-        }
+        const join = '';
 
         let sortSql = ` ORDER BY `;
         let where = '';
@@ -144,8 +134,11 @@ module.exports = function (app) {
     app.get('/api/users/:userId/groups/:groupId/members/users', hasPermission(GroupMemberUser.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
         const groupId = req.params.groupId;
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         let search = req.query.search;
 
         const order = req.query.orderBy;
@@ -159,7 +152,7 @@ module.exports = function (app) {
             include = [include];
         }
         let join = '';
-        if (include) {
+        if (include && req.locals?.group?.level === GroupMemberUser.LEVELS.admin) {
             if (include.indexOf('invite') > -1) {
                 join += `
                 UNION
@@ -260,10 +253,12 @@ module.exports = function (app) {
         if (members?.length) {
             countTotal = members[0].countTotal;
             members.forEach(function (member) {
-                if (!member.invite?.id) {
-                    // delete member.email; // Do not delete email, so that Admins can see it. Non-admins won't have it selected anyway.
-                    // delete member.invite; // Keep invite so it matches test expectations (and consistent with Invite rows)
-                } else if (member.email) {
+                if (!member.invite) {
+                    delete member.invite;
+                }
+                if (req.locals?.group?.level !== GroupMemberUser.LEVELS.admin) {
+                    delete member.email;
+                } else if (member.invite?.id && member.email) {
                     member.email = member.email.replace(/^(.).*(?=@)/, '$1*****');
                 }
 

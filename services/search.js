@@ -8,8 +8,11 @@ module.exports = function (app) {
     const Group = models.Group;
     const Topic = models.Topic;
 
+    const escapeLike = (val) => String(val).replace(/[\\%_]/g, '\\$&');
+
     const search = async (query, user) => {
-        const str = query.str; // Search string
+        const rawStr = typeof query.str === 'string' ? query.str : ''; // Search string
+        const escapedStr = escapeLike(rawStr);
         const limitMax = 100;
         const limitDefault = 10;
         let userId = null;
@@ -23,7 +26,7 @@ module.exports = function (app) {
         let include = query.include;
         const fields = [];
         let limit = parseInt(query.limit, 10) ? parseInt(query.limit, 10) : limitDefault;
-        if (limit > limitMax) limit = limitDefault;
+        if (limit > limitMax || limit < 1) limit = limitDefault;
         const page = parseInt(query.page, 10) ? parseInt(query.page, 10) : 1;
         const offset = query.offset || (page * limit) - limit;
         const params = Object.keys(query);
@@ -186,7 +189,7 @@ module.exports = function (app) {
                                         userId: userId,
                                         partnerId: partnerId,
                                         statuses: statuses,
-                                        str: '%' + str + '%',
+                                        str: '%' + escapedStr + '%',
                                         level: level,
                                         limit: limit,
                                         offset: offset
@@ -249,7 +252,7 @@ module.exports = function (app) {
                                 {
                                     replacements: {
                                         userId: userId,
-                                        str: '%' + str + '%',
+                                        str: '%' + escapedStr + '%',
                                         level: level,
                                         limit: limit,
                                         offset: offset
@@ -285,7 +288,7 @@ module.exports = function (app) {
                             .findAndCountAll({
                                 where: {
                                     title: {
-                                        [Op.iLike]: '%' + str + '%'
+                                        [Op.iLike]: '%' + escapedStr + '%'
                                     },
                                     visibility: Topic.VISIBILITY.public
                                 },
@@ -307,7 +310,7 @@ module.exports = function (app) {
                                     [Op.and]: [
                                         {
                                             name: {
-                                                [Op.iLike]: str + '%'
+                                                [Op.iLike]: escapedStr + '%'
                                             }
                                         },
                                         {
@@ -346,19 +349,20 @@ module.exports = function (app) {
     const searchUsers = async (str) => {
         let publicUserResult;
 
-        if (str.length >= 5) {
+        if (str && typeof str === 'string' && str.length >= 5) {
+            const escapedStr = escapeLike(str);
             publicUserResult = await User
                 .findAndCountAll({
                     where: {
                         [Op.or]: [
                             {
                                 name: {
-                                    [Op.iLike]: str + '%'
+                                    [Op.iLike]: escapedStr + '%'
                                 }
                             },
                             {
                                 email: {
-                                    [Op.iLike]: str + '%'
+                                    [Op.iLike]: escapedStr + '%'
                                 }
                             }
                         ],

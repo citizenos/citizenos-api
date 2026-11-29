@@ -1320,7 +1320,7 @@ const _duplicateTopic = async function (agent, userId, topicId, expectedHttpCode
         .replace(':topicId', topicId);
 
     return agent
-        .get(path)
+        .post(path)
         .expect(expectedHttpCode)
         .expect('Content-Type', /json/);
 };
@@ -3843,7 +3843,7 @@ if (_isMainTestFile) suite('Users', function () {
                             const expectedResponse = {
                                 status: {
                                     code: 40000,
-                                    message: 'Certificate choice failed'
+                                    message: 'Bad Request'
                                 }
                             };
 
@@ -3864,7 +3864,7 @@ if (_isMainTestFile) suite('Users', function () {
                             const expectedResponse = {
                                 status: {
                                     code: 40000,
-                                    message: 'Certificate choice failed'
+                                    message: 'Bad Request'
                                 }
                             };
 
@@ -3886,7 +3886,7 @@ if (_isMainTestFile) suite('Users', function () {
                             const expectedResponse = {
                                 status: {
                                     code: 40000,
-                                    message: 'Certificate choice failed'
+                                    message: 'Bad Request'
                                 }
                             };
 
@@ -3907,7 +3907,7 @@ if (_isMainTestFile) suite('Users', function () {
                             const expectedResponse = {
                                 status: {
                                     code: 40000,
-                                    message: 'Certificate choice failed'
+                                    message: 'Bad Request'
                                 }
                             };
 
@@ -4583,7 +4583,7 @@ if (_isMainTestFile) suite('Users', function () {
                             const expectedResponse = {
                                 status: {
                                     code: 40000,
-                                    message: 'Internal Server Error'
+                                    message: 'Bad Request'
                                 }
                             };
 

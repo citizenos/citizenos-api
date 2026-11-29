@@ -8,6 +8,7 @@ module.exports = function (app) {
     const logger = app.get('logger');
     const uuid = app.get('uuid');
     const cosS3 = app.get('cosS3');
+    const ssrf = require('./ssrf');
     const fs = require('fs');
 
     const _drainStream = function (stream) {
@@ -46,15 +47,15 @@ module.exports = function (app) {
                     return reject(error);
                 }
 
-                let isDone;
+                let isDone = false;
                 let uploadResult;
                 const newFileName = filename || uuid.v4();
                 let accessPath = '';
-                let formdata = {};
+                const formdata = {};
                 let errors = false;
                 busboy.on('field', function (key, value) {
                     formdata[key] = value;
-                })
+                });
                 busboy.on('file', function (name, file, info) {
                     const { filename, mimeType } = info;
                     let savedFilename = path.join(subFolder, newFileName + path.extname(filename));
@@ -77,7 +78,7 @@ module.exports = function (app) {
                             console.error('ERROR', error);
                             error.type = 'fileSize';
                             error.statusCode = 403;
-                            busboy.emit('error', error)
+                            busboy.emit('error', error);
                             errors = true;
                         }
                     });
@@ -86,7 +87,6 @@ module.exports = function (app) {
                         type: mimeType,
                         filename: savedFilename
                     });
-
                 });
 
                 busboy.on('error', function (error) {
@@ -101,18 +101,26 @@ module.exports = function (app) {
                     return reject(error);
                 });
                 busboy.on('finish', async function () {
-                    if (uploadResult) {
-                        try {
-                            let data = await uploadResult;
-                            if (accessPath) {
-                                data.filename = accessPath.href;
-                            }
-                            formdata.link = data.filename;
-                            formdata.size = data.size;
-                            return resolve(formdata);
-                        } catch (err) {
-                            return reject(err);
+                    if (isDone) return;
+                    if (!uploadResult) {
+                        isDone = true;
+                        const err = new Error('Missing file in upload request');
+                        err.status = 400;
+                        err.statusCode = 400;
+                        return reject(err);
+                    }
+                    try {
+                        const data = await uploadResult;
+                        isDone = true;
+                        if (accessPath) {
+                            data.filename = accessPath.href;
                         }
+                        formdata.link = data.filename;
+                        formdata.size = data.size;
+                        return resolve(formdata);
+                    } catch (err) {
+                        isDone = true;
+                        return reject(err);
                     }
                 });
                 req.pipe(busboy);
@@ -122,18 +130,43 @@ module.exports = function (app) {
     };
 
     const _delete = async function (pathname) {
-        if(config.storage?.type.toLowerCase() === 's3') {
-            return cosS3.deleteFile(pathname.substr(1));
-        } else if (config.storage?.type.toLowerCase() === 'local') {
+        if (!pathname || typeof pathname !== 'string') {
+            return;
+        }
+        const storageType = config.storage?.type?.toLowerCase();
+        if (storageType === 's3') {
+            const normalized = pathname.replace(/^\/+/, '');
+            if (!normalized || normalized.includes('..')) {
+                throw new Error('Invalid upload delete path');
+            }
+            return cosS3.deleteFile(normalized);
+        } else if (storageType === 'local') {
             const appDir = __dirname.replace('/libs', '/public');
             const baseFolder = config.storage.baseFolder || appDir;
+            const resolvedBase = path.resolve(baseFolder);
+            const cleanRelative = pathname.replace(/^\/+/, '');
+            const resolvedTarget = path.resolve(resolvedBase, cleanRelative);
 
-            return fs.unlinkAsync(path.join(baseFolder, pathname));
+            if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+                throw new Error('Invalid upload delete path traversal attempt');
+            }
+
+            return fs.unlinkAsync(resolvedTarget);
         }
-    }
+    };
+
+    const _isAllowedDownloadUrl = async function (fileUrl) {
+        try {
+            await ssrf.validateOutboundUrl(fileUrl, config, { requireAllowlist: true });
+            return true;
+        } catch {
+            return false;
+        }
+    };
 
     return {
         upload: _upload,
-        delete: _delete
-    }
+        delete: _delete,
+        isAllowedDownloadUrl: _isAllowedDownloadUrl
+    };
 };

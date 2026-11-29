@@ -26,18 +26,22 @@ module.exports = function (app) {
     const speedLimiter = app.get('speedLimiter');
     const rateLimiter = app.get('rateLimiter');
     const expressRateLimitInput = app.get('middleware.expressRateLimitInput');
+    const webEid = app.get('webEid');
+    const redisCache = app.get('redisCache') || app.get('redis');
 
     const {
         setResetPasswordToken,
         getResetPasswordToken,
         deleteResetPasswordToken
-    } = app.get('redis')
+    } = app.get('redis');
 
     const User = models.User;
     const UserConnection = models.UserConnection;
     const UserConsent = models.UserConsent;
     const Partner = models.Partner;
     const TokenRevocation = models.TokenRevocation;
+    const TopicInviteUser = models.TopicInviteUser;
+    const GroupInviteUser = models.GroupInviteUser;
 
     const COOKIE_NAME_OPENID_AUTH_STATE = 'cos.authStateOpenId';
     const COOKIE_NAME_COS_AUTH_STATE = 'cos.authState';
@@ -61,6 +65,9 @@ module.exports = function (app) {
             const filtered = Object.entries(req.query).filter(([key]) => allowedFields.indexOf(key) > -1);
 
             const params = Object.fromEntries(filtered);
+            if (params.redirectSuccess) {
+                params.redirectSuccess = urlLib.validateRedirectUrl(params.redirectSuccess, urlLib.getFe());
+            }
             if (Object.keys(params).length) {
                 const stateCookieData = jwt.sign(params, config.session.privateKey, { algorithm: config.session.algorithm });
                 const cookieOptions = Object.assign(
@@ -145,17 +152,19 @@ module.exports = function (app) {
         return res.redirect(redirectUri + querystring.stringify(errorObj));
     };
 
-    app.post('/api/auth/signup', asyncMiddleware(async function (req, res) {
+    app.post('/api/auth/signup', rateLimiter(100), asyncMiddleware(async function (req, res) {
         const email = req.body.email || ''; // HACK: Sequelize validate() is not run if value is "null". Also cannot use allowNull: false as I don' want constraint in DB. https://github.com/sequelize/sequelize/issues/2643
         const password = req.body.password || ''; // HACK: Sequelize validate() is not run if value is "null". Also cannot use allowNull: false as I don' want constraint in DB. https://github.com/sequelize/sequelize/issues/2643
         const name = req.body.name || util.emailToDisplayName(req.body.email);
         const company = req.body.company;
         const language = req.body.language;
-        const redirectSuccess = req.body.redirectSuccess || urlLib.getFe();
+        const redirectSuccess = urlLib.validateRedirectUrl(req.body.redirectSuccess, urlLib.getFe());
         const preferences = req.body.preferences;
+        const inviteId = req.body.inviteId;
         const termsVersion = req.body.termsVersion;
         let termsAcceptedAt = null;
         let created = false;
+        let inviteClaimed = false;
 
         if (termsVersion) {
             termsAcceptedAt = new Date();
@@ -167,21 +176,50 @@ module.exports = function (app) {
                 include: [UserConnection]
             });
         if (user) {
-            // IF password is null, the User was created through an invite. We allow an User to claim the account.
-            // Check the source so that User cannot claim accounts created with Google/FB etc - https://github.com/citizenos/citizenos-fe/issues/773
+            // IF password is null, the User was created through an invite. Require a valid, active inviteId for immediate account claiming.
             if (!user.password && user.source === User.SOURCES.citizenos && !user.UserConnections.length) {
-                let fields = ['password', 'name', 'company', 'language', 'emailIsVerified'];
-                if (termsVersion && termsAcceptedAt) {
-                    user.termsVersion = termsVersion;
-                    user.termsAcceptedAt = termsAcceptedAt;
-                    fields = fields.concat(['termsVersion', 'termsAcceptedAt'])
+                let validInvite = null;
+                if (inviteId && typeof inviteId === 'string' && validator.isUUID(inviteId, 4)) {
+                    const now = new Date();
+                    validInvite = await TopicInviteUser.findOne({
+                        where: {
+                            id: inviteId,
+                            userId: user.id,
+                            deletedAt: null,
+                            expiresAt: { [Op.gt]: now }
+                        }
+                    });
+                    if (!validInvite) {
+                        validInvite = await GroupInviteUser.findOne({
+                            where: {
+                                id: inviteId,
+                                userId: user.id,
+                                deletedAt: null,
+                                expiresAt: { [Op.gt]: now }
+                            }
+                        });
+                    }
                 }
-                user.emailIsVerified = true;
-                user.password = password;
-                user.name = name || user.name;
-                user.company = company || user.company;
-                user.language = language || user.language;
-                await user.save({ fields });
+
+                if (validInvite) {
+                    let fields = ['password', 'name', 'company', 'language', 'emailIsVerified'];
+                    if (termsVersion && termsAcceptedAt) {
+                        user.termsVersion = termsVersion;
+                        user.termsAcceptedAt = termsAcceptedAt;
+                        fields = fields.concat(['termsVersion', 'termsAcceptedAt']);
+                    }
+                    user.emailIsVerified = true;
+                    user.password = password;
+                    user.name = name || user.name;
+                    user.company = company || user.company;
+                    user.language = language || user.language;
+                    await user.save({ fields });
+                    inviteClaimed = true;
+                } else {
+                    const token = jwt.sign({ redirectSuccess }, config.session.privateKey, { algorithm: config.session.algorithm });
+                    await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
+                    return res.ok(`Check your email ${email} to verify your account.`);
+                }
             } else {
                 // Email address is already in use.
                 return res.ok(`Check your email ${email} to verify your account.`);
@@ -246,7 +284,7 @@ module.exports = function (app) {
         }
 
         if (user) {
-            if (user.emailIsVerified) {
+            if (user.emailIsVerified && inviteClaimed) {
                 setAuthCookie(req, res, user.id);
                 const userData = user.toJSON();
                 userData.termsVersion = user.dataValues.termsVersion;
@@ -255,18 +293,14 @@ module.exports = function (app) {
 
                 return res.ok({ user: userData, redirectSuccess });
             } else {
-                // Store redirect url in the token so that /api/auth/verify/:code could redirect to the url late
+                // Store redirect url in the token so that /api/auth/verify/:code could redirect to the url later
                 const tokenData = {
-                    redirectSuccess // TODO: Misleading naming, would like to use "redirectUri" (OpenID convention) instead, but needs RAA.ee to update codebase.
+                    redirectSuccess
                 };
 
                 const token = jwt.sign(tokenData, config.session.privateKey, { algorithm: config.session.algorithm });
                 await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
-                const userData = user.toJSON();
-                userData.termsVersion = user.dataValues.termsVersion;
-                userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
-                userData.preferences = user.dataValues.preferences;
-                return res.ok(`Check your email ${user.email} to verify your account.`, userData);
+                return res.ok(`Check your email ${user.email} to verify your account.`);
             }
         } else {
             return res.ok(`Check your email ${user.email} to verify your account.`);
@@ -288,6 +322,7 @@ module.exports = function (app) {
         const authToken = jwt.sign({
             userId,
             tokenId: token.tokenId,
+            issuedAtMs: Date.now(),
             scope: 'all'
         }, config.session.privateKey, {
             expiresIn: config.session.cookie.maxAge,
@@ -315,12 +350,21 @@ module.exports = function (app) {
                 token = headerInfoArr[1];
             }
         }
-        const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
 
-        await TokenRevocation.create({
-            tokenId: req.user.tokenId,
-            expiresAt: new Date(tokenData.exp * 1000)
-        });
+        if (token) {
+            try {
+                const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
+                const tokenIdToRevoke = req.user?.tokenId || tokenData?.tokenId;
+                if (tokenIdToRevoke) {
+                    await TokenRevocation.create({
+                        tokenId: tokenIdToRevoke,
+                        expiresAt: new Date(tokenData.exp * 1000)
+                    });
+                }
+            } catch (err) {
+                logger.warn('clearSessionCookies - failed to verify token for revocation', err.message);
+            }
+        }
 
         return res.clearCookie(config.session.name, {
             path: config.session.cookie.path,
@@ -332,10 +376,14 @@ module.exports = function (app) {
      * Login
      */
     app.post('/api/auth/login', rateLimiter(50), speedLimiter(15), expressRateLimitInput(['body.email'], 15 * 60 * 1000, 10), function (req, res) {
-        logger.debug("authenticate local" + JSON.stringify(req.body)); passport.authenticate('local', {
+        if (req.body?.email) {
+            logger.debug('authenticate local', util.emailToMaskedEmail(req.body.email));
+        }
+        passport.authenticate('local', {
             keepSessionInfo: true
         }, function (err, user) {
             if (err || !user) {
+                logger.warn('Login failed for user', util.emailToMaskedEmail(req.body?.email) || '[invalid email]', err?.message);
                 return res.badRequest(err?.message, err?.code);
             }
 
@@ -344,11 +392,6 @@ module.exports = function (app) {
             return res.ok(user);
         })(req, res);
     });
-
-    app.get('/api/auth/logout', asyncMiddleware(async function (req, res) {
-        await clearSessionCookies(req, res);
-        return res.ok({});
-    }));
 
     app.post('/api/auth/logout', asyncMiddleware(async function (req, res) {
         await clearSessionCookies(req, res);
@@ -364,7 +407,7 @@ module.exports = function (app) {
         if (token) {
             const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
             if (tokenData.redirectSuccess) {
-                redirectSuccess = tokenData.redirectSuccess;
+                redirectSuccess = urlLib.validateRedirectUrl(tokenData.redirectSuccess, urlLib.getFe('/'));
             }
         }
 
@@ -429,18 +472,27 @@ module.exports = function (app) {
                 }
             });
 
-        if (!user || user.password !== cryptoLib.getHash(currentPassword, 'sha256')) {
+        if (!user || !cryptoLib.verifyPassword(currentPassword, user.password)) {
             return res.badRequest('Invalid email or new password.');
         }
 
+        const changedAt = new Date();
         user.password = newPassword;
+        user.passwordChangedAt = changedAt;
 
-        await user.save({ fields: ['password'] });
+        await user.save({ fields: ['password', 'passwordChangedAt'] });
+
+        if (redisCache && redisCache.setPasswordChangedAt) {
+            await redisCache.setPasswordChangedAt(user.id, changedAt.getTime());
+        }
+
+        // Refresh the initiating session cookie so caller stays authenticated while all prior tokens are invalidated
+        setAuthCookie(req, res, user.id);
 
         return res.ok();
     }));
 
-    app.post('/api/auth/password/reset/send', asyncMiddleware(async function (req, res) {
+    app.post('/api/auth/password/reset/send', rateLimiter(50), asyncMiddleware(async function (req, res) {
         const email = req.body.email;
         if (!email || !validator.isEmail(email)) {
             return res.badRequest({ email: 'Invalid email' });
@@ -477,7 +529,7 @@ module.exports = function (app) {
     }));
 
 
-    app.post('/api/auth/password/reset', asyncMiddleware(async function (req, res) {
+    app.post('/api/auth/password/reset', rateLimiter(50), asyncMiddleware(async function (req, res) {
         const email = req.body.email;
         const password = req.body.password;
         const passwordResetCode = req.body.passwordResetCode;
@@ -505,12 +557,17 @@ module.exports = function (app) {
             );
         }
 
+        const changedAt = new Date();
         user.password = password; // Hash is created by the model hooks
+        user.passwordChangedAt = changedAt;
 
-        await user.save({ fields: ['password'] });
+        await user.save({ fields: ['password', 'passwordChangedAt'] });
         await deleteResetPasswordToken(cachedResetCodeKey(user.id));
 
-        //TODO: Logout all existing sessions for the User!
+        if (redisCache && redisCache.setPasswordChangedAt) {
+            await redisCache.setPasswordChangedAt(user.id, changedAt.getTime());
+        }
+
         return res.ok();
     }));
 
@@ -540,7 +597,10 @@ module.exports = function (app) {
     }));
 
 
-    app.post('/api/auth/smartid/init', async function (req, res, next) {
+    app.post('/api/auth/smartid/init', rateLimiter(50), async function (req, res, next) {
+        if (!smartId) {
+            return res.notImplemented('Smart-ID authentication is not configured');
+        }
         const pid = req.body.pid;
         const countryCode = req.body.countryCode;
         const userId = req.body.userId;
@@ -593,9 +653,7 @@ module.exports = function (app) {
             t = transaction;
         }
         try {
-            const externalUserId = {
-                [Op.like]: '%' + personId + '%',
-            };
+            const candidateIds = [`PNO${countryCode}-${personId}`, personId];
             const userConnections = await UserConnection.findAll({
                 where: {
                     connectionId: {
@@ -604,19 +662,26 @@ module.exports = function (app) {
                             UserConnection.CONNECTION_IDS.smartid
                         ]
                     },
-                    connectionUserId: externalUserId
+                    connectionUserId: {
+                        [Op.in]: candidateIds
+                    }
                 },
                 order: [['createdAt', 'ASC']],
                 include: [User],
                 transaction: t
             });
 
+            const escapedPid = String(personId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const escapedCountry = String(countryCode || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const idPattern = new RegExp(`^(PNO${escapedCountry}-)?${escapedPid}$`);
+            const exactConnections = userConnections.filter((uc) => idPattern.test(uc.connectionUserId));
+
             let userConnectionInfo;
             if (userId) {
-                userConnectionInfo = userConnections.find((uc) => uc.userId === userId);
+                userConnectionInfo = exactConnections.find((uc) => uc.userId === userId);
             }
-            if (!userConnectionInfo && userConnections.length > 0) {
-                userConnectionInfo = userConnections.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))[0];
+            if (!userConnectionInfo && exactConnections.length > 0) {
+                userConnectionInfo = exactConnections.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))[0];
             }
 
             let response;
@@ -653,28 +718,16 @@ module.exports = function (app) {
 
                 response = [userData, 3]; // New user was created
             } else {
-                const idPattern = new RegExp(`^(PNO${countryCode}-)?${personId}$`);
-                if (userConnectionInfo && idPattern.test(userConnectionInfo.connectionUserId)) {
-                    const user = userConnectionInfo.User;
-                    if (!user) {
-                        throw new Error('User NOT found for connection ' + userConnectionInfo.id);
-                    }
-                    const userData = user.toJSON();
-                    userData.termsVersion = user.dataValues.termsVersion;
-                    userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
-                    userData.preferences = user.dataValues.preferences;
-
-                    response = [userData, 2]; // Existing User found and logged in
-                } else {
-                    const fallbackConnection = userConnections.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))[0];
-                    const user = fallbackConnection.User;
-                    const userData = user.toJSON();
-                    userData.termsVersion = user.dataValues.termsVersion;
-                    userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
-                    userData.preferences = user.dataValues.preferences;
-
-                    response = [userData, 2];
+                const user = userConnectionInfo.User;
+                if (!user) {
+                    throw new Error('User NOT found for connection ' + userConnectionInfo.id);
                 }
+                const userData = user.toJSON();
+                userData.termsVersion = user.dataValues.termsVersion;
+                userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
+                userData.preferences = user.dataValues.preferences;
+
+                response = [userData, 2]; // Existing User found and logged in
             }
             if (toCommit) await t.commit();
 
@@ -701,7 +754,10 @@ module.exports = function (app) {
                 defaultErrorMessage = 'USER_CANCELLED';
                 break;
         }
-        const response = await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs);
+        const response = authLib ? await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs) : null;
+        if (!authLib) {
+            throw new Error('Authentication provider is not configured');
+        }
         if (response.error) {
             throw new Error(response.error, response.error.code);
         } else if (response.state === 'RUNNING') {
@@ -729,6 +785,9 @@ module.exports = function (app) {
     };
 
     app.get('/api/auth/smartid/status', async function (req, res, next) {
+        if (!smartId) {
+            return res.notImplemented('Smart-ID authentication is not configured');
+        }
         const token = req.query.token;
         const timeoutMs = req.query.timeoutMs || 5000;
         if (!token) {
@@ -781,18 +840,12 @@ module.exports = function (app) {
         return idReq.body.data.user
     };
 
-    const getIdCardCertStatus = async (res, token, cert) => {
+    const getIdCardCertStatus = async (res, token, cert, req) => {
         if (cert) {
-            let clientCert = cert;
-            if (cert.indexOf('-----BEGIN') > -1) {
-                clientCert = cert.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '')
+            if (req && req.body && req.body.unverifiedCertificate === cert) {
+                return webEid.verifyWebEidAuthToken(req, res, req.body);
             }
-            const validator = require('mobiil-id-rest/dist/validator');
-            await validator.validateCert(clientCert, config.services.smartId.issuers, 'base64');
-            const personalInfo = await validator.getCertUserData(clientCert, 'base64');
-            personalInfo.countryCode = personalInfo.country;
-            delete personalInfo.country;
-            return personalInfo;
+            return webEid.verifyHeaderCert(cert);
         } else {
             return getIdCardCert(res, token);
         }
@@ -806,17 +859,24 @@ module.exports = function (app) {
 
         const cert = headerCert || bodyCert;
 
-        if (config.services.idCard && headerCert) {
-            logger.error('X-SSL-Client-Cert header is not allowed when ID-card service is enabled. IF you trust your proxy, sending the X-SSL-Client-Cert, delete the services.idCard from your configuration.');
+        if (headerCert && (config.services.idCard || config.services?.trustClientCertHeader !== true)) {
+            logger.error('X-SSL-Client-Cert header is not allowed unless trusted proxy certificate verification is explicitly enabled.');
             return res.badRequest('X-SSL-Client-Cert header is not allowed when ID-card proxy service is enabled.');
         }
         if (!token && !cert) {
-            logger.warn('Missing required parameter "token" OR certificate in X-SSL-Client-Cert header. One must be provided!', req.path, req.headers);
+            logger.warn('Missing required parameter "token" OR certificate in X-SSL-Client-Cert header. One must be provided!', req.path);
             return res.badRequest('Missing required parameter "token" OR certificate in X-SSL-Client-Cert header. One must be provided!');
         }
 
         try {
-            let personalInfo = await getIdCardCertStatus(res, token, cert);
+            let personalInfo;
+            if (bodyCert) {
+                personalInfo = await webEid.verifyWebEidAuthToken(req, res, req.body);
+            } else if (headerCert) {
+                personalInfo = await webEid.verifyHeaderCert(headerCert);
+            } else {
+                personalInfo = await getIdCardCert(res, token);
+            }
             personalInfo.userId = userId;
             const userData = await _getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req);
             const user = userData[0];
@@ -843,10 +903,9 @@ module.exports = function (app) {
      * @see https://bugzilla.mozilla.org/show_bug.cgi?id=1019603
      */
 
-    app.get('/api/auth/id/init', async function (req, res, next) {
+    app.get('/api/auth/id/init', rateLimiter(50), async function (req, res, next) {
         try {
-            const crypto = require('crypto');
-            let nonce = crypto.randomBytes(32).toString('base64');
+            const nonce = await webEid.issueNonce(res);
 
             return res.ok({
                 nonce
@@ -856,15 +915,18 @@ module.exports = function (app) {
         }
     });
 
-    app.post('/api/auth/id', idCardAuth);
-    app.get('/api/auth/id', idCardAuth);
+    app.post('/api/auth/id', rateLimiter(50), idCardAuth);
+    app.get('/api/auth/id', rateLimiter(50), idCardAuth);
 
     /**
      * Start Mobiil-ID authentication
      *
      * Initializes Mobiil-ID authentication. For login, client is supposed to poll /api/auth/mid/status to check if authentication succeeded
      */
-    app.post('/api/auth/mobile/init', async function (req, res, next) {
+    app.post('/api/auth/mobile/init', rateLimiter(50), async function (req, res, next) {
+        if (!mobileId) {
+            return res.notImplemented('Mobiil-ID authentication is not configured');
+        }
         const pid = req.body.pid;
         const phoneNumber = req.body.phoneNumber;
         const userId = req.body.userId;
@@ -905,6 +967,9 @@ module.exports = function (app) {
      * Authentication is initialized with /api/auth/mid/init, after that client is polling this endpoint for authentication status. In case of success, User session is created and logged in.
      */
     app.get('/api/auth/mobile/status', async function (req, res, next) {
+        if (!mobileId) {
+            return res.notImplemented('Mobiil-ID authentication is not configured');
+        }
         const token = req.query.token;
         const timeoutMs = req.query.timeoutMs || 5000;
         if (!token) {
@@ -974,17 +1039,11 @@ module.exports = function (app) {
                 clearStateCookie(res, COOKIE_NAME_COS_AUTH_STATE);
             }
             if (stateData && stateData.redirectSuccess) {
-                let redirectUrl = stateData.redirectSuccess;
-                if (!redirectUrl.startsWith('http://') && !redirectUrl.startsWith('https://')) {
-                    if (!redirectUrl.startsWith('/')) {
-                        redirectUrl = '/' + redirectUrl;
-                    }
-                    redirectUrl = urlLib.getFe(redirectUrl);
-                }
+                const redirectUrl = urlLib.validateRedirectUrl(stateData.redirectSuccess, urlLib.getFe('/?'));
                 return res.redirect(redirectUrl);
             } else {
                 // TODO: Not sure if used, check logs and REMOVE when API and FE get separated.
-                logger.info('handleCallbackRedirect', 'fallback used', req.method, req.path, req.headers);
+                logger.info('handleCallbackRedirect', 'fallback used', req.method, req.path);
                 return res.redirect(urlLib.getFe('/?')); // DIRTY HACK: Avoid digest loop on Angular side - https://trello.com/c/PedvtYp2/125-bug-join-tokenjoin-infinite-digest-loop-when-signing-in-with-google-fb-functionality-works-but-not-beautiful
             }
         }
@@ -992,54 +1051,58 @@ module.exports = function (app) {
 
 
     // Passport endpoints
-    app.get(config.passport.google.url, function (req, res, next) {
-        // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
-        setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+    if (config.passport?.google?.clientId && config.passport?.google?.clientSecret) {
+        app.get(config.passport.google.url, function (req, res, next) {
+            // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
+            setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
 
-        passport.authenticate('google', {
-            scope: ['https://www.googleapis.com/auth/userinfo.email'],
-            prompt: 'select_account',
-            keepSessionInfo: true
-        })(req, res, next);
-    });
-
-
-    app.get(
-        config.passport.google.callbackUrl,
-        passport.authenticate('google', {
-            failureRedirect: urlLib.getFe('/account/login'),
-            keepSessionInfo: true
-        }),
-        function (req, res) {
-            setAuthCookie(req, res, req.user.id);
-            handleCallbackRedirect(req, res);
-        }
-    );
+            passport.authenticate('google', {
+                scope: ['https://www.googleapis.com/auth/userinfo.email'],
+                prompt: 'select_account',
+                keepSessionInfo: true
+            })(req, res, next);
+        });
 
 
-    app.get(config.passport.facebook.url, function (req, res, next) {
-        // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
-        setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+        app.get(
+            config.passport.google.callbackUrl,
+            passport.authenticate('google', {
+                failureRedirect: urlLib.getFe('/account/login'),
+                keepSessionInfo: true
+            }),
+            function (req, res) {
+                setAuthCookie(req, res, req.user.id);
+                handleCallbackRedirect(req, res);
+            }
+        );
+    }
 
-        passport.authenticate('facebook', {
-            scope: ['email'],
-            keepSessionInfo: true,
-            display: req.query.display ? 'popup' : null
-        })(req, res, next);
-    });
+
+    if (config.passport?.facebook?.clientId && config.passport?.facebook?.clientSecret) {
+        app.get(config.passport.facebook.url, function (req, res, next) {
+            // Store original request in a cookie, so that we know where to redirect back on callback from the partner (FB, Google...)
+            setStateCookie(req, res, COOKIE_NAME_COS_AUTH_STATE);
+
+            passport.authenticate('facebook', {
+                scope: ['email'],
+                keepSessionInfo: true,
+                display: req.query.display ? 'popup' : null
+            })(req, res, next);
+        });
 
 
-    app.get(
-        config.passport.facebook.callbackUrl,
-        passport.authenticate('facebook', {
-            failureRedirect: urlLib.getFe('/account/login'),
-            keepSessionInfo: true
-        }),
-        function (req, res) {
-            setAuthCookie(req, res, req.user.id);
-            handleCallbackRedirect(req, res);
-        }
-    );
+        app.get(
+            config.passport.facebook.callbackUrl,
+            passport.authenticate('facebook', {
+                failureRedirect: urlLib.getFe('/account/login'),
+                keepSessionInfo: true
+            }),
+            function (req, res) {
+                setAuthCookie(req, res, req.user.id);
+                handleCallbackRedirect(req, res);
+            }
+        );
+    }
 
 
     /**
@@ -1166,10 +1229,14 @@ module.exports = function (app) {
                             // User connection exits
                             if (count) {
                                 // IF User is logged in to CitizenOS AND has agreed before -> redirect_uri
+                                const tokenRecord = TokenRevocation.build();
                                 const accessToken = jwt.sign(
                                     {
                                         id: req.user.userId,
+                                        userId: req.user.userId,
                                         partnerId: clientId,
+                                        tokenId: tokenRecord.tokenId,
+                                        issuedAtMs: Date.now(),
                                         scope: 'partner'
                                     },
                                     config.session.privateKey,
@@ -1186,7 +1253,7 @@ module.exports = function (app) {
                                         iss: urlLib.getApi(), // issuer
                                         sub: req.user.userId, // subject
                                         aud: clientId, // audience
-                                        exp: parseInt(new Date().getTime() / 1000 + (5 * 60 * 1000), 10), // expires - 5 minutes from now
+                                        exp: Math.floor(Date.now() / 1000) + 300, // expires - 5 minutes from now
                                         nonce: nonce,
                                         at_hash: accessTokenHash
                                     },
@@ -1245,10 +1312,11 @@ module.exports = function (app) {
         handleOpenIdErrorRedirect(res, redirectUri, 'access_denied', 'The resource owner or authorization server denied the request.', stateCookieData.state);
     });
 
-    return {
+    const authHelpers = {
         getUserByPersonalId: _getUserByPersonalId,
         getAuthReqStatus: _getAuthReqStatus,
         clearSessionCookies: clearSessionCookies,
+        setAuthCookie: setAuthCookie,
         getIdCardCertStatus: getIdCardCertStatus,
         handleCallbackRedirect: handleCallbackRedirect,
         setStateCookie: setStateCookie,
@@ -1256,4 +1324,8 @@ module.exports = function (app) {
         clearStateCookie: clearStateCookie,
         COOKIE_NAME_COS_AUTH_STATE: COOKIE_NAME_COS_AUTH_STATE
     };
+
+    app.set('authHelpers', authHelpers);
+
+    return authHelpers;
 };

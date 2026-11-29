@@ -41,6 +41,88 @@ suite('Util', function () {
             assert.equal(util.emailToMaskedEmail(email), 'fo******@bar.com');
         });
 
+        test('Returns null for invalid email', async function () {
+            assert.isNull(util.emailToMaskedEmail('invalid-email'));
+            assert.isNull(util.emailToMaskedEmail('@bar.com'));
+            assert.isNull(util.emailToMaskedEmail(null));
+        });
+
+    });
+
+    suite('maskLogData', function() {
+
+        test('Success - string with email', async function () {
+            const text = 'User failed login with user@example.com on endpoint';
+            assert.equal(util.maskLogData(text), 'User failed login with us******@example.com on endpoint');
+        });
+
+        test('Success - URL-encoded email in string', async function () {
+            const text = 'GET /api/auth?email=user%40example.com 400';
+            assert.equal(util.maskLogData(text), 'GET /api/auth?email=us******@example.com 400');
+        });
+
+        test('Success - object with email', async function () {
+            const obj = { email: 'alice@company.com', reason: 'Invalid password' };
+            const result = util.maskLogData(obj);
+            assert.deepEqual(result, { email: 'al******@company.com', reason: 'Invalid password' });
+            assert.equal(obj.email, 'alice@company.com');
+        });
+
+        test('Success - error object without mutating original and masking nested props', async function () {
+            const err = new Error('Auth failed for bob@domain.org');
+            err.sql = "SELECT * FROM Users WHERE email = 'bob@domain.org'";
+            err.original = { detail: 'Key (email)=(bob@domain.org) already exists.' };
+
+            const result = util.maskLogData(err);
+
+            assert.instanceOf(result, Error);
+            assert.include(result.message, 'bo******@domain.org');
+            assert.notInclude(result.message, 'bob@domain.org');
+            assert.include(result.sql, 'bo******@domain.org');
+            assert.include(result.original.detail, 'bo******@domain.org');
+            // Original Error remains unmutated
+            assert.include(err.message, 'bob@domain.org');
+            assert.include(err.sql, 'bob@domain.org');
+        });
+
+        test('Success - circular object masks email safely', async function () {
+            const circular = { email: 'circ@example.com' };
+            circular.self = circular;
+            const result = util.maskLogData(circular);
+            assert.isString(result);
+            assert.include(result, 'ci******@example.com');
+            assert.notInclude(result, 'circ@example.com');
+        });
+
+    });
+
+    suite('wrapLogger', function() {
+
+        test('Masks arguments across log levels without mutating caller objects', async function () {
+            const calls = [];
+            const rawLogger = {
+                info: (...args) => calls.push({ level: 'info', args }),
+                warn: (...args) => calls.push({ level: 'warn', args }),
+                error: (...args) => calls.push({ level: 'error', args }),
+                debug: (...args) => calls.push({ level: 'debug', args })
+            };
+            const wrapped = util.wrapLogger(rawLogger);
+            const payload = { email: 'secret@example.com' };
+
+            wrapped.info('Login', payload);
+            wrapped.warn('Rate limit key: body.email=secret@example.com');
+            wrapped.error(new Error('Failure for secret@example.com'));
+            wrapped.debug('Query', "WHERE email = 'secret@example.com'");
+
+            assert.equal(calls.length, 4);
+            assert.deepEqual(calls[0].args, ['Login', { email: 'se******@example.com' }]);
+            assert.equal(payload.email, 'secret@example.com');
+            assert.equal(calls[1].args[0], 'Rate limit key: body.email=se******@example.com');
+            assert.include(calls[2].args[0].message, 'se******@example.com');
+            assert.notInclude(calls[2].args[0].message, 'secret@example.com');
+            assert.equal(calls[3].args[1], "WHERE email = 'se******@example.com'");
+        });
+
     });
 
     suite('randomString', function () {

@@ -265,8 +265,11 @@ module.exports = function (app) {
 
     app.get('/api/users/:userId/topics/:topicId/invites/users', loginCheck(), asyncMiddleware(async function (req, res) {
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
 
         const topicId = req.params.topicId;
@@ -615,7 +618,11 @@ module.exports = function (app) {
                 }
             );
 
-        if (invite && invite.userId !== userId) {
+        if (!invite) {
+            return res.notFound();
+        }
+
+        if (invite.userId !== userId) {
             return res.forbidden();
         }
         const invites = await TopicInviteUser
@@ -673,11 +680,12 @@ module.exports = function (app) {
                     userId: userId
                 }
             });
+        const isRequestedInviteValid = invite.deletedAt === null && (!invite.expiresAt || new Date(invite.expiresAt).getTime() > Date.now());
         if (memberUserExisting) {
             // User already a member, see if we need to update the level
-            if (finalInvites.length && levelsArray.indexOf(memberUserExisting.level) < levelsArray.indexOf(finalInvites[0].level)) {
+            if (isRequestedInviteValid && finalInvites.length && levelsArray.indexOf(memberUserExisting.level) < levelsArray.indexOf(finalInvites[0].level)) {
                 const memberUserUpdated = await memberUserExisting.update({
-                    level: invite.level
+                    level: finalInvites[0].level
                 });
                 return res.ok(memberUserUpdated);
             } else {
@@ -686,8 +694,10 @@ module.exports = function (app) {
             }
         }
 
-        if (!finalInvites.length) {
-            // Find out if the User is already a member of the Topic
+        if (!isRequestedInviteValid || !finalInvites.length) {
+            if (invite.deletedAt !== null) {
+                return res.notFound();
+            }
             if (invite.expiresAt < Date.now()) {
                 return res.gone(`The invite has expired. Invites are valid for ${TopicInviteUser.VALID_DAYS} days`, 2);
             }

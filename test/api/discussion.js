@@ -504,6 +504,7 @@ const assert = chai.assert;
 const request = require('supertest');
 const app = require('../../app');
 const config = app.get('config');
+const fs = require('fs');
 const path = require('path');
 
 const models = app.get('models');
@@ -520,6 +521,7 @@ const cosSignature = app.get('cosSignature');
 
 const Topic = models.Topic;
 const Comment = models.Comment;
+const Attachment = models.Attachment;
 const Partner = models.Partner;
 const Moderator = models.Moderator;
 const Report = models.Report;
@@ -1598,8 +1600,13 @@ if (_isMainTestFile) suite('Users', function () {
                     suiteSetup(async function () {
                         userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
                         userModerator = await userLib.createUser(agentModerator, emailModerator, null, null);
-                        await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
+                        const userReporter = await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
                         topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        await models.TopicMemberUser.create({
+                            topicId: topic.id,
+                            userId: userReporter.id,
+                            level: models.TopicMemberUser.LEVELS.read
+                        });
 
                         partner = await Partner.create({
                             website: 'notimportant',
@@ -2392,7 +2399,7 @@ if (_isMainTestFile) suite('Users', function () {
                 suite('Read', function () {
                     let attachment;
 
-                    suiteSetup(async function () {
+                    setup(async function () {
                         const expectedAttachment = {
                             name: 'testfilename.pdf',
                             source: 'dropbox',
@@ -2671,6 +2678,90 @@ if (_isMainTestFile) suite('Users', function () {
                         assert.equal(listAttachment.source, attachment.source);
                         assert.equal(listAttachment.size, attachment.size);
                         assert.equal(listAttachment.creator.id, creator.id);
+                    });
+                });
+
+                suite('BOLA / Cross-topic & Non-Creator', function () {
+                    let victimAgent;
+                    let attackerAgent;
+                    let victim;
+                    let attacker;
+                    let victimTopic;
+                    let victimDiscussion;
+                    let victimComment;
+                    let attackerTopic;
+                    let attackerDiscussion;
+                    let attackerComment;
+                    let victimAttachment;
+                    let uploadedFilePath;
+
+                    setup(async function () {
+                        victimAgent = request.agent(app);
+                        attackerAgent = request.agent(app);
+                        victim = await userLib.createUserAndLogin(victimAgent);
+                        attacker = await userLib.createUserAndLogin(attackerAgent);
+
+                        victimTopic = (await topicLib.topicCreate(victimAgent, victim.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.private)).body.data;
+                        victimDiscussion = (await discussionCreate(victimAgent, victim.id, victimTopic.id, 'Victim question?')).body.data;
+                        await topicLib.topicUpdate(victimAgent, victim.id, victimTopic.id, Topic.STATUSES.inProgress);
+                        victimComment = (await topicCommentCreate(victimAgent, victim.id, victimTopic.id, victimDiscussion.id, null, null, Comment.TYPES.pro, 'Victim subj', 'Victim text')).body.data;
+
+                        attackerTopic = (await topicLib.topicCreate(attackerAgent, attacker.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                        attackerDiscussion = (await discussionCreate(attackerAgent, attacker.id, attackerTopic.id, 'Attacker question?')).body.data;
+                        await topicLib.topicUpdate(attackerAgent, attacker.id, attackerTopic.id, Topic.STATUSES.inProgress);
+                        attackerComment = (await topicCommentCreate(attackerAgent, attacker.id, attackerTopic.id, attackerDiscussion.id, null, null, Comment.TYPES.pro, 'Attacker subj', 'Attacker text')).body.data;
+
+                        victimAttachment = (await uploadAttachmentFile(victimAgent, victim.id, victimTopic.id, victimDiscussion.id, victimComment.id, {
+                            name: 'victim-doc.txt',
+                            source: 'upload',
+                            type: '.txt',
+                            size: 1000,
+                            file: path.join(__dirname, '/uploads/test.txt')
+                        })).body.data;
+                        uploadedFilePath = path.join(__dirname, '../../public', new URL(victimAttachment.link).pathname);
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    teardown(async function () {
+                        if (victimAttachment && await Attachment.findByPk(victimAttachment.id)) {
+                            await commentAttachmentDelete(victimAgent, victim.id, victimTopic.id, victimDiscussion.id, victimComment.id, victimAttachment.id);
+                        }
+                    });
+
+                    test('Fail - 404 - confused deputy cannot PUT, DELETE, or GET foreign attachment via own topic/comment', async function () {
+                        await _commentAttachmentUpdate(attackerAgent, attacker.id, attackerTopic.id, attackerDiscussion.id, attackerComment.id, victimAttachment.id, 'pwned', 404);
+                        await _commentAttachmentDelete(attackerAgent, attacker.id, attackerTopic.id, attackerDiscussion.id, attackerComment.id, victimAttachment.id, 404);
+                        await _commentAttachmentRead(attackerAgent, attacker.id, attackerTopic.id, attackerDiscussion.id, attackerComment.id, victimAttachment.id, 404);
+                        await _commentAttachmentList(attackerAgent, attacker.id, attackerTopic.id, attackerDiscussion.id, victimComment.id, null, 404);
+
+                        const dbAttachment = await Attachment.findByPk(victimAttachment.id);
+                        assert.isNotNull(dbAttachment);
+                        assert.equal(dbAttachment.name, 'victim-doc.txt');
+                        assert.isTrue(fs.existsSync(uploadedFilePath));
+                    });
+
+                    test('Fail - 403 - non-creator cannot POST attachment to another user comment', async function () {
+                        const publicTopic = (await topicLib.topicCreate(victimAgent, victim.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                        const publicDiscussion = (await discussionCreate(victimAgent, victim.id, publicTopic.id, 'Public question?')).body.data;
+                        await topicLib.topicUpdate(victimAgent, victim.id, publicTopic.id, Topic.STATUSES.inProgress);
+                        const publicComment = (await topicCommentCreate(victimAgent, victim.id, publicTopic.id, publicDiscussion.id, null, null, Comment.TYPES.pro, 'Subj', 'Text')).body.data;
+
+                        const resBody = (await _commentAttachmentAdd(
+                            attackerAgent,
+                            attacker.id,
+                            publicTopic.id,
+                            publicDiscussion.id,
+                            publicComment.id,
+                            'evil.pdf',
+                            'https://www.dropbox.com/s/6schppqdg5qfofe/Getting%20Started.pdf?dl=0',
+                            'dropbox',
+                            '.pdf',
+                            100,
+                            403
+                        )).body;
+                        assert.deepEqual(resBody, {
+                            status: { code: 40300, message: 'Insufficient permissions' }
+                        });
                     });
                 });
             });

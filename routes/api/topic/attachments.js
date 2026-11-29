@@ -186,15 +186,23 @@ module.exports = function (app) {
                     where: {
                         id: req.params.attachmentId
                     },
-                    include: [Topic]
+                    include: [{
+                        model: Topic,
+                        where: { id: req.params.topicId },
+                        required: true
+                    }]
                 });
+
+            if (!attachment) {
+                return res.notFound();
+            }
 
             attachment.name = newName;
 
             await db
                 .transaction(async function (t) {
                     const topic = attachment.Topics[0];
-                    delete attachment.Topics;
+                    delete attachment.dataValues.Topics;
 
                     await cosActivities.updateActivity(
                         attachment,
@@ -230,8 +238,19 @@ module.exports = function (app) {
                 where: {
                     id: req.params.attachmentId
                 },
-                include: [Topic]
+                include: [{
+                    model: Topic,
+                    where: { id: req.params.topicId },
+                    required: true
+                }]
             });
+
+            if (!attachment) {
+                return res.notFound();
+            }
+
+            const topic = attachment.Topics[0];
+            delete attachment.dataValues.Topics;
 
             await db
                 .transaction(async function (t) {
@@ -239,7 +258,7 @@ module.exports = function (app) {
                     if (attachment.source === Attachment.SOURCES.upload) {
                         await cosUpload.delete(link.pathname);
                     }
-                    await cosActivities.deleteActivity(attachment, attachment.Topics[0], {
+                    await cosActivities.deleteActivity(attachment, topic, {
                         type: 'User',
                         id: req.user.userId,
                         ip: req.ip
@@ -309,10 +328,25 @@ module.exports = function (app) {
                 .findOne({
                     where: {
                         id: req.params.attachmentId
-                    }
+                    },
+                    include: [{
+                        model: Topic,
+                        where: { id: req.params.topicId },
+                        required: true,
+                        attributes: ['id']
+                    }]
                 });
 
-            if (attachment && attachment.source === Attachment.SOURCES.upload && req.query.download) {
+            if (!attachment) {
+                return res.notFound();
+            }
+            delete attachment.dataValues.Topics;
+
+            if (attachment.source === Attachment.SOURCES.upload && req.query.download) {
+                const allowed = await cosUpload.isAllowedDownloadUrl(attachment.link);
+                if (!allowed) {
+                    return res.badRequest('Invalid attachment download URL');
+                }
                 const fileUrl = new URL(attachment.link);
                 let filename = attachment.name;
 

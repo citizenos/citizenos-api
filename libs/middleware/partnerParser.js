@@ -39,7 +39,7 @@ module.exports = function (app) {
                 var partnerId = req.query.partnerId || req.headers['x-partner-id'];
                 var sourceUrl = req.headers.origin || req.headers.referer;
 
-                logger.info('partnerParser', partnerId, sourceUrl, req.headers);
+                logger.info('partnerParser', partnerId, sourceUrl);
 
                 if (!req.locals) {
                     req.locals = {};
@@ -47,10 +47,23 @@ module.exports = function (app) {
 
                 // source url to always override partnerId sent in headers/params to avoid funky business with SPA-s
                 if (sourceUrl) {
-                    for (var i = 0; i < partners.length; i++) {
-                        if (sourceUrl.indexOf(partners[i].website) > -1) {
-                            partnerId = partners[i].id;
-                            break;
+                    let sourceOrigin = null;
+                    try {
+                        sourceOrigin = new URL(sourceUrl).origin.toLowerCase();
+                    } catch {
+                        sourceOrigin = null;
+                    }
+                    if (sourceOrigin) {
+                        for (let i = 0; i < partners.length; i++) {
+                            try {
+                                const partnerOrigin = new URL(partners[i].website).origin.toLowerCase();
+                                if (sourceOrigin === partnerOrigin) {
+                                    partnerId = partners[i].id;
+                                    break;
+                                }
+                            } catch {
+                                // ignore invalid partner website URL
+                            }
                         }
                     }
                 }

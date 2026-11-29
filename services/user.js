@@ -18,7 +18,10 @@ module.exports = function (app) {
     const cryptoLib = app.get('cryptoLib');
     const cosUpload = app.get('cosUpload');
     const validator = app.get('validator');
-    const authUser = require('../routes/api/auth')(app);
+    const urlLib = app.get('urlLib');
+    const webEid = app.get('webEid');
+    const redisCache = app.get('redisCache') || app.get('redis');
+    const getAuthHelpers = () => app.get('authHelpers');
 
     const fs = require('fs');
     const path = require('path');
@@ -54,9 +57,12 @@ module.exports = function (app) {
         },
 
         async updateUser(user, data, partnerId, redirectSuccess) {
+            const safeRedirectSuccess = urlLib.validateRedirectUrl(redirectSuccess, urlLib.getFe());
             const fields = ['name', 'company', 'email', 'language', 'imageUrl', 'termsVersion', 'preferences'];
+            let passwordChanged = false;
             if (!partnerId && data.password && data.newPassword) { // Allow only our own app change the password
-                fields.push('password');
+                fields.push('password', 'passwordChangedAt');
+                passwordChanged = true;
             }
             let updateEmail = false;
 
@@ -73,28 +79,54 @@ module.exports = function (app) {
             }
 
             if ((user.email && updateEmail) || data.newPassword) {
-                if (!data.password || user.password !== cryptoLib.getHash(data.password, 'sha256')) {
+                if (!data.password || !cryptoLib.verifyPassword(data.password, user.password)) {
                     const error = new Error('Invalid password');
                     error.status = 400;
                     throw error;
                 }
                 if (data.newPassword) {
                     data.password = data.newPassword;
+                    data.passwordChangedAt = new Date();
+                }
+            }
+
+            // Prevent setting imageUrl to another user's or group's internal upload path
+            if (data.imageUrl && typeof data.imageUrl === 'string') {
+                try {
+                    const parsedNewImg = new URL(data.imageUrl);
+                    const apiHost = new URL(config.url.api).hostname;
+                    const s3Prefix = config.storage?.bucket ? `${config.storage.bucket}.s3.` : null;
+                    if (parsedNewImg.hostname === apiHost || (s3Prefix && parsedNewImg.hostname.startsWith(s3Prefix))) {
+                        const allowedPrefix = `/users/${user.id}`;
+                        const localPrefix = `/uploads/users/${user.id}`;
+                        if (!parsedNewImg.pathname.startsWith(allowedPrefix) && !parsedNewImg.pathname.startsWith(localPrefix)) {
+                            const error = new Error('Invalid imageUrl');
+                            error.status = 400;
+                            throw error;
+                        }
+                    }
+                } catch (err) {
+                    if (err.status === 400) throw err;
                 }
             }
 
             if (Object.keys(data).indexOf('imageUrl') > -1 && !data.imageUrl && user.imageUrl) {
-                const currentImageURL = new URL(user.imageUrl);
-                if (config.storage?.type.toLowerCase() === 's3' && currentImageURL.href.indexOf(`https://${config.storage.bucket}.s3.${config.storage.region}.amazonaws.com/users/${user.id}`) === 0) {
-                    await cosUpload.delete(currentImageURL.pathname)
-                } else if (config.storage?.type.toLowerCase() === 'local' && currentImageURL.hostname === (new URL(config.url.api)).hostname) {
-                    const appDir = path.resolve(__dirname, '../public/uploads/users');
-                    const baseFolder = config.storage.baseFolder || appDir;
-                    try {
-                        fs.unlinkSync(`${baseFolder}/${path.parse(currentImageURL.pathname).base}`);
-                    } catch(e) {
-                        logger.error('Failed to delete user image', e);
+                try {
+                    const currentImageURL = new URL(user.imageUrl);
+                    const storageType = config.storage?.type?.toLowerCase();
+                    if (storageType === 's3' && currentImageURL.href.indexOf(`https://${config.storage.bucket}.s3.${config.storage.region}.amazonaws.com/users/${user.id}`) === 0) {
+                        await cosUpload.delete(currentImageURL.pathname);
+                    } else if (storageType === 'local' && currentImageURL.hostname === (new URL(config.url.api)).hostname && currentImageURL.pathname.startsWith(`/uploads/users/${user.id}`)) {
+                        const appDir = path.resolve(__dirname, '../public/uploads/users');
+                        const baseFolder = config.storage.baseFolder || appDir;
+                        const resolvedBase = path.resolve(baseFolder);
+                        const fileTarget = path.resolve(resolvedBase, path.basename(currentImageURL.pathname));
+                        if (fileTarget.startsWith(resolvedBase + path.sep)) {
+                            fs.unlinkSync(fileTarget);
+                        }
                     }
+                } catch (e) {
+                    logger.error('Failed to delete user image', e);
                 }
             }
             const results = await User.update(
@@ -113,6 +145,10 @@ module.exports = function (app) {
 
             const updatedUser = results[1][0];
 
+            if (passwordChanged && data.passwordChangedAt && redisCache && redisCache.setPasswordChangedAt) {
+                await redisCache.setPasswordChangedAt(updatedUser.id, data.passwordChangedAt.getTime());
+            }
+
             if (updateEmail) {
                 await UserConnection.update({
                     connectionData: updatedUser
@@ -122,7 +158,7 @@ module.exports = function (app) {
                         userId: updatedUser.id
                     }
                 });
-                const tokenData = { redirectSuccess };
+                const tokenData = { redirectSuccess: safeRedirectSuccess };
                 const token = jwt.sign(tokenData, config.session.privateKey, { algorithm: config.session.algorithm });
                 await emailLib.sendAccountVerification(updatedUser.email, updatedUser.emailVerificationCode, token);
             }
@@ -232,9 +268,9 @@ module.exports = function (app) {
                     {
                         where: { userId: userId, partnerId: partnerId },
                         limit: 1,
-                        force: true
-                    },
-                    { transaction: t }
+                        force: true,
+                        transaction: t
+                    }
                 );
 
                 const consent = UserConsent.build({ userId: userId, partnerId: partnerId });
@@ -281,22 +317,40 @@ module.exports = function (app) {
         async createConnection(req, res, userId, connection, token, cert, timeoutMs) {
             let personalInfo;
             if ([UserConnection.CONNECTION_IDS.esteid, UserConnection.CONNECTION_IDS.smartid].indexOf(connection) > -1) {
-                if (config.services.idCard && cert) {
-                    logger.error('X-SSL-Client-Cert header is not allowed when ID-card service is enabled. IF you trust your proxy, sending the X-SSL-Client-Cert, delete the services.idCard from your configuration.');
+                const headerCert = req.headers['x-ssl-client-cert'];
+                const authHelpers = getAuthHelpers();
+                if (headerCert && (config.services.idCard || config.services?.trustClientCertHeader !== true)) {
+                    logger.error('X-SSL-Client-Cert header is not allowed unless trusted proxy certificate verification is explicitly enabled.');
                     const error = new Error('X-SSL-Client-Cert header is not allowed when ID-card proxy service is enabled.');
                     error.status = 400;
                     throw error;
                 }
                 if (!token && !cert) {
-                    logger.warn('Missing required parameter "token" OR certificate in X-SSL-Client-Cert header. One must be provided!', req.path, req.headers);
+                    logger.warn('Missing required parameter "token" OR Web-eID authentication payload!', req.path);
                     const error = new Error('Missing required parameter "token" OR certificate in X-SSL-Client-Cert header. One must be provided!');
                     error.status = 400;
                     throw error;
                 }
-                if (cert || token.indexOf('.') === -1) {
-                    personalInfo = await authUser.getIdCardCertStatus(res, token, cert);
+                if (cert) {
+                    try {
+                        if (headerCert && cert === headerCert) {
+                            personalInfo = await webEid.verifyHeaderCert(headerCert);
+                        } else {
+                            personalInfo = await webEid.verifyWebEidAuthToken(req, res, {
+                                ...req.body,
+                                unverifiedCertificate: req.body?.unverifiedCertificate || cert
+                            });
+                        }
+                    } catch (e) {
+                        if (e.name === 'ValidationError') {
+                            e.status = 400;
+                        }
+                        throw e;
+                    }
+                } else if (token.indexOf('.') === -1) {
+                    personalInfo = await authHelpers.getIdCardCertStatus(res, token, null, req);
                 } else {
-                    personalInfo = await authUser.getAuthReqStatus(connection, token, timeoutMs);
+                    personalInfo = await authHelpers.getAuthReqStatus(connection, token, timeoutMs);
                 }
 
                 if (personalInfo === 'RUNNING') {
@@ -339,7 +393,10 @@ module.exports = function (app) {
                             { transaction: t }
                         );
                     } else if (userConnectionInfo.connectionUserId !== connectionUserId) {
-                        await authUser.clearSessionCookies(req, res);
+                        const authHelpers = getAuthHelpers();
+                        if (authHelpers && authHelpers.clearSessionCookies) {
+                            await authHelpers.clearSessionCookies(req, res);
+                        }
                         isForbidden = true;
                     }
                 });

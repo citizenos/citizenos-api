@@ -24,32 +24,6 @@ module.exports = function (app) {
     // commentsService is registered before topicService alphabetically, so app.get('topicService') is not yet available at factory time
     const topicService = () => app.get('topicService');
 
-    const isCommentCreator = function () {
-        return async function (req, res, next) {
-            const userId = req.user.userId;
-            const commentId = req.params.commentId;
-
-            try {
-                const comment = await Comment.findOne({
-                    where: {
-                        id: commentId,
-                        creatorId: userId,
-                        deletedAt: null
-                    }
-                });
-
-                if (comment) {
-                    return next();
-                } else {
-                    return res.forbidden('Insufficient permissions');
-                }
-            } catch (err) {
-                logger.error("COMMENTS ERROR:", err);
-                return next(err);
-            }
-        };
-    };
-
     /**
      * Create a generalized comments service factory.
      * contextOptions is expected to have:
@@ -70,6 +44,70 @@ module.exports = function (app) {
             contextName,
             listByTopic
         } = contextOptions;
+
+        const buildParentInclude = (req, paranoidParent = false) => {
+            if (contextName === 'Discussion') {
+                const discussionWhere = req.params.discussionId ? { id: req.params.discussionId } : undefined;
+                return {
+                    model: models.Discussion,
+                    ...(discussionWhere ? { where: discussionWhere } : {}),
+                    required: true,
+                    ...(paranoidParent ? { paranoid: false } : {}),
+                    include: [{
+                        model: Topic,
+                        where: { id: req.params.topicId },
+                        required: true,
+                        ...(paranoidParent ? { paranoid: false } : {})
+                    }]
+                };
+            }
+            return {
+                model: models.Idea,
+                where: { id: req.params.ideaId },
+                required: true,
+                ...(paranoidParent ? { paranoid: false } : {}),
+                include: [{
+                    model: models.Ideation,
+                    where: { id: req.params.ideationId },
+                    required: true,
+                    ...(paranoidParent ? { paranoid: false } : {}),
+                    include: [{
+                        model: Topic,
+                        where: { id: req.params.topicId },
+                        required: true,
+                        ...(paranoidParent ? { paranoid: false } : {})
+                    }]
+                }]
+            };
+        };
+
+        const isCommentCreator = function () {
+            return async function (req, res, next) {
+                const userId = req.user?.userId || req.user?.id;
+                const commentId = req.params.commentId;
+                if (!userId) return res.unauthorised();
+
+                try {
+                    const comment = await Comment.findOne({
+                        where: {
+                            id: commentId,
+                            creatorId: userId,
+                            deletedAt: null
+                        },
+                        include: [buildParentInclude(req)]
+                    });
+
+                    if (comment) {
+                        return next();
+                    } else {
+                        return res.forbidden('Insufficient permissions');
+                    }
+                } catch (err) {
+                    logger.error("COMMENTS ERROR:", err);
+                    return next(err);
+                }
+            };
+        };
 
         const createComment = async function (req, res) {
             let type = req.body.type;
@@ -102,18 +140,24 @@ module.exports = function (app) {
                     parentInstance = await parentModel.findOne({
                         where: {
                             id: contextParentId
-                        }
+                        },
+                        include: [{
+                            model: models.Ideation,
+                            where: { id: req.params.ideationId },
+                            required: true,
+                            include: [{
+                                model: Topic,
+                                where: { id: topicId },
+                                required: true
+                            }]
+                        }]
                     });
 
                     if (!parentInstance) {
                         return res.notFound();
                     }
 
-                    const ideation = await models.Ideation.findOne({
-                        where: {
-                            id: req.params.ideationId
-                        }
-                    });
+                    const ideation = parentInstance.Ideation;
 
                     if (ideation && (ideation.disableReplies || ideation.allowAnonymous)) {
                         return res.forbidden('Replies are disabled for this ideation', 40300);
@@ -254,6 +298,35 @@ module.exports = function (app) {
         };
 
         const listComments = async function (req, res, next) {
+            try {
+                if (listByTopic && req.params.discussionId) {
+                    const topicDiscussion = await models.TopicDiscussion.findOne({
+                        where: { topicId: req.params.topicId, discussionId: req.params.discussionId }
+                    });
+                    if (!topicDiscussion) return res.notFound();
+                } else if (!listByTopic) {
+                    const idea = await models.Idea.findOne({
+                        where: { id: req.params[parentIdParam] },
+                        include: [{
+                            model: models.Ideation,
+                            where: { id: req.params.ideationId },
+                            required: true,
+                            include: [{
+                                model: Topic,
+                                where: { id: req.params.topicId },
+                                required: true
+                            }]
+                        }],
+                        attributes: ['id']
+                    });
+                    if (!idea) return res.notFound();
+                }
+            } catch (err) {
+                logger.error("COMMENTS ERROR:", err);
+                return next(err);
+            }
+            const safeLimit = Math.min(Math.max(parseInt(req.query.limit, 10) || 15, 1), 100);
+            const safeOffset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
             const orderByValues = {
                 rating: 'rating',
                 popularity: 'popularity',
@@ -434,7 +507,7 @@ module.exports = function (app) {
                     ORDER BY ${orderByComments}
                     LIMIT :limit OFFSET :offset
                 `, db.dialect, {
-                    types: types, topicId: req.params.topicId, limit: parseInt(req.query.limit, 10) || 15, offset: parseInt(req.query.offset, 10) || 0
+                    types: types, topicId: req.params.topicId, limit: safeLimit, offset: safeOffset
                 });
                 countSql = `
                     SELECT c.type, COUNT(c.type)
@@ -456,7 +529,7 @@ module.exports = function (app) {
                     ORDER BY ${orderByComments}
                     LIMIT :limit OFFSET :offset
                 `, db.dialect, {
-                    types: types, parentId: req.params[parentIdParam], limit: parseInt(req.query.limit, 10) || 15, offset: parseInt(req.query.offset, 10) || 0, userId: userId
+                    types: types, parentId: req.params[parentIdParam], limit: safeLimit, offset: safeOffset, userId: userId
                 });
                 countSql = `
                     SELECT c.type, COUNT(c.type)
@@ -507,15 +580,11 @@ module.exports = function (app) {
         const deleteComment = async function (req, res, next) {
             try {
                 await db.transaction(async function (t) {
-                    const includeOpt = [];
-                    if (parentModel.name === 'Discussion') {
-                        includeOpt.push({ model: parentModel, include: [Topic] });
-                    }
-
                     const comment = await Comment.findOne({
                         where: { id: req.params.commentId },
-                        include: includeOpt
+                        include: [buildParentInclude(req)]
                     });
+                    if (!comment) return res.notFound();
 
                     let topicConfig;
                     if (parentModel.name === 'Discussion') {
@@ -555,15 +624,11 @@ module.exports = function (app) {
             const commentId = req.params.commentId;
 
             try {
-                const includeOpt = [];
-                if (parentModel.name === 'Discussion') {
-                    includeOpt.push({ model: parentModel, include: [Topic] });
-                }
-
                 const comment = await Comment.findOne({
                     where: { id: commentId },
-                    include: includeOpt
+                    include: [buildParentInclude(req)]
                 });
+                if (!comment) return res.notFound();
 
                 const now = (new Date()).toISOString();
                 const edits = comment.edits;
@@ -622,8 +687,11 @@ module.exports = function (app) {
         const createReport = async function (req, res, next) {
             const commentId = req.params.commentId;
             try {
-                const comment = await Comment.findOne({ where: { id: commentId } });
-                if (!comment) return res.notFound(); // Wait, in original code it returned comment but here it's 404
+                const comment = await Comment.findOne({
+                    where: { id: commentId },
+                    include: [buildParentInclude(req)]
+                });
+                if (!comment) return res.notFound();
 
                 await db.transaction(async function (t) {
                     const report = await Report.create(
@@ -659,6 +727,13 @@ module.exports = function (app) {
 
         const readReport = async function (req, res, next) {
             try {
+                const commentInHierarchy = await Comment.findOne({
+                    where: { id: req.params.commentId },
+                    include: [buildParentInclude(req, true)],
+                    attributes: ['id'],
+                    paranoid: false
+                });
+                if (!commentInHierarchy) return res.notFound();
                 // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
                 const results = await db.query(
                     `
@@ -687,6 +762,12 @@ module.exports = function (app) {
             if (!type) return res.badRequest({ type: 'Property type is required' });
 
             try {
+                const commentInHierarchy = await Comment.findOne({
+                    where: { id: req.params.commentId },
+                    include: [buildParentInclude(req)],
+                    attributes: ['id']
+                });
+                if (!commentInHierarchy) return res.notFound();
                 // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
                 const commentReport = (await db.query(
                     `
@@ -764,7 +845,10 @@ module.exports = function (app) {
         const createVote = async function (req, res, next) {
             const value = parseInt(req.body.value, 10);
             try {
-                const comment = await Comment.findOne({ where: { id: req.params.commentId } });
+                const comment = await Comment.findOne({
+                    where: { id: req.params.commentId },
+                    include: [buildParentInclude(req)]
+                });
                 if (!comment) return res.notFound();
 
                 await db.transaction(async function (t) {
@@ -847,6 +931,12 @@ module.exports = function (app) {
 
         const listVotes = async function (req, res, next) {
             try {
+                const comment = await Comment.findOne({
+                    where: { id: req.params.commentId },
+                    include: [buildParentInclude(req)],
+                    attributes: ['id']
+                });
+                if (!comment) return res.notFound();
                 // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
                 const results = await db.query(`
                     SELECT u.name, u."imageUrl", CAST(CASE WHEN cv.value=1 Then 'up' ELSE 'down' END AS VARCHAR(5)) AS vote, cv."createdAt", cv."updatedAt"
@@ -870,12 +960,17 @@ module.exports = function (app) {
             const topicId = req.params.topicId;
             const commentId = req.params.commentId;
             try {
-                const comment = await Comment.findOne({ where: { id: commentId }, include: [Attachment] });
-                if (!comment) return res.badRequest('Matching Argument not found', 3);
+                const comment = await Comment.findOne({
+                    where: { id: commentId },
+                    include: [Attachment, buildParentInclude(req)]
+                });
+                if (!comment) return res.notFound();
+                const userId = req.user.userId || req.user.id;
+                if (comment.creatorId !== userId) return res.forbidden('Insufficient permissions');
                 if (comment.Attachments && comment.Attachments.length >= attachmentLimit) return res.badRequest('Argument attachment limit reached', 2);
 
                 let data = await cosUpload.upload(req, `${topicId}_${commentId}`);
-                data.creatorId = req.user.userId;
+                data.creatorId = userId;
                 let attachment = Attachment.build(data);
 
                 await db.transaction(async function (t) {
@@ -884,7 +979,7 @@ module.exports = function (app) {
                         { commentId: req.params.commentId, attachmentId: attachment.id, type: type || CommentAttachment.ATTACHMENT_TYPES.file },
                         { transaction: t }
                     );
-                    await cosActivities.addActivity(attachment, { type: 'User', id: req.user.userId, ip: req.ip }, null, comment, req.method + ' ' + req.path, t);
+                    await cosActivities.addActivity(attachment, { type: 'User', id: userId, ip: req.ip }, null, comment, req.method + ' ' + req.path, t);
                     t.afterCommit(() => res.created(attachment.toJSON()));
                 });
             } catch (err) {
@@ -905,8 +1000,13 @@ module.exports = function (app) {
             if (!name) return res.badRequest('Missing attachment name');
 
             try {
-                const comment = await Comment.findOne({ where: { id: commentId }, include: [Attachment] });
-                if (!comment) return res.badRequest('Matching argument not found', 3);
+                const comment = await Comment.findOne({
+                    where: { id: commentId },
+                    include: [Attachment, buildParentInclude(req)]
+                });
+                if (!comment) return res.notFound();
+                const userId = req.user.userId || req.user.id;
+                if (comment.creatorId !== userId) return res.forbidden('Insufficient permissions');
                 if (comment.Attachments && comment.Attachments.length >= attachmentLimit) return res.badRequest('Argument attachment limit reached', 2);
 
                 let invalidLink = false, urlObject;
@@ -919,11 +1019,11 @@ module.exports = function (app) {
                 }
                 if (invalidLink) return res.badRequest('Invalid link source');
 
-                let attachment = Attachment.build({ name, type, size, source, creatorId: req.user.userId, link });
+                let attachment = Attachment.build({ name, type, size, source, creatorId: userId, link });
                 await db.transaction(async function (t) {
                     attachment = await attachment.save({ transaction: t });
                     await CommentAttachment.create({ commentId: commentId, attachmentId: attachment.id, type: CommentAttachment.ATTACHMENT_TYPES.file }, { transaction: t });
-                    await cosActivities.addActivity(attachment, { type: 'User', id: req.user.userId, ip: req.ip }, null, comment, req.method + ' ' + req.path, t);
+                    await cosActivities.addActivity(attachment, { type: 'User', id: userId, ip: req.ip }, null, comment, req.method + ' ' + req.path, t);
                     t.afterCommit(() => res.ok(attachment.toJSON()));
                 });
             } catch (err) { logger.error("COMMENTS ERROR:", err); return next(err); }
@@ -932,12 +1032,23 @@ module.exports = function (app) {
         const updateCommentAttachment = async function (req, res, next) {
             const newName = req.body.name;
             if (!newName) return res.badRequest('Missing attachment name');
+            const userId = req.user.userId || req.user.id;
             try {
-                const attachment = await Attachment.findOne({ where: { id: req.params.attachmentId }, include: [Comment] });
+                const attachment = await Attachment.findOne({
+                    where: { id: req.params.attachmentId },
+                    include: [{
+                        model: Comment,
+                        where: { id: req.params.commentId, creatorId: userId },
+                        required: true,
+                        include: [buildParentInclude(req)]
+                    }]
+                });
+                if (!attachment) return res.notFound();
+                const comment = attachment.Comments[0];
+                delete attachment.dataValues.Comments;
                 attachment.name = newName;
                 await db.transaction(async function (t) {
-                    const comment = attachment.Comments[0]; delete attachment.Comments;
-                    await cosActivities.updateActivity(attachment, comment, { type: 'User', id: req.user.userId, ip: req.ip }, req.method + ' ' + req.path, t);
+                    await cosActivities.updateActivity(attachment, comment, { type: 'User', id: userId, ip: req.ip }, req.method + ' ' + req.path, t);
                     await attachment.save({ transaction: t });
                     t.afterCommit(() => res.ok(attachment.toJSON()));
                 });
@@ -945,14 +1056,26 @@ module.exports = function (app) {
         };
 
         const deleteCommentAttachment = async function (req, res, next) {
+            const userId = req.user.userId || req.user.id;
             try {
-                const attachment = await Attachment.findOne({ where: { id: req.params.attachmentId }, include: [Comment] });
+                const attachment = await Attachment.findOne({
+                    where: { id: req.params.attachmentId },
+                    include: [{
+                        model: Comment,
+                        where: { id: req.params.commentId, creatorId: userId },
+                        required: true,
+                        include: [buildParentInclude(req)]
+                    }]
+                });
+                if (!attachment) return res.notFound();
+                const comment = attachment.Comments[0];
+                delete attachment.dataValues.Comments;
                 await db.transaction(async function (t) {
                     if (attachment.source === Attachment.SOURCES.upload) {
                         const link = new URL(attachment.link);
                         await cosUpload.delete(link.pathname);
                     }
-                    await cosActivities.deleteActivity(attachment, attachment.Comments[0], { type: 'User', id: req.user.userId, ip: req.ip }, req.method + ' ' + req.path, t);
+                    await cosActivities.deleteActivity(attachment, comment, { type: 'User', id: userId, ip: req.ip }, req.method + ' ' + req.path, t);
                     await attachment.destroy({ transaction: t });
                     t.afterCommit(() => res.ok());
                 });
@@ -973,6 +1096,12 @@ module.exports = function (app) {
 
         const commentAttachmentsList = async function (req, res, next) {
             try {
+                const comment = await Comment.findOne({
+                    where: { id: req.params.commentId },
+                    include: [buildParentInclude(req)],
+                    attributes: ['id']
+                });
+                if (!comment) return res.notFound();
                 const attachments = await getCommentAttachments(req.params.commentId, req.query?.type);
                 return res.ok({ count: attachments.length, rows: attachments });
             } catch (err) { logger.error("COMMENTS ERROR:", err); return next(err); }
@@ -980,8 +1109,20 @@ module.exports = function (app) {
 
         const readAttachment = async function (req, res, next) {
             try {
-                const attachment = await Attachment.findOne({ where: { id: req.params.attachmentId } });
-                if (attachment && attachment.source === Attachment.SOURCES.upload && req.query.download) {
+                const attachment = await Attachment.findOne({
+                    where: { id: req.params.attachmentId },
+                    include: [{
+                        model: Comment,
+                        where: { id: req.params.commentId },
+                        required: true,
+                        include: [buildParentInclude(req)]
+                    }]
+                });
+                if (!attachment) return res.notFound();
+                delete attachment.dataValues.Comments;
+                if (attachment.source === Attachment.SOURCES.upload && req.query.download) {
+                    const allowed = await cosUpload.isAllowedDownloadUrl(attachment.link);
+                    if (!allowed) return res.badRequest('Invalid attachment download URL');
                     const fileUrl = new URL(attachment.link);
                     let filename = attachment.name;
                     if (filename.split('.').length <= 1 || path.extname(filename) !== `.${attachment.type}`) {
