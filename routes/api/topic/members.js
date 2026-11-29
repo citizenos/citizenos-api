@@ -41,8 +41,11 @@ module.exports = function (app) {
      */
     const _topicMemberUsers = async (req, res, next) => {
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
         const order = req.query.orderBy;
         let sortOrder = req.query.order || 'ASC';
@@ -209,9 +212,25 @@ module.exports = function (app) {
      * Get all member Groups of the Topic
      */
     app.get('/api/topics/:topicId/members/groups', async function (req, res, next) {
+        const publicTopic = await Topic.findOne({
+            where: {
+                id: req.params.topicId,
+                visibility: Topic.VISIBILITY.public,
+                status: {
+                    [Op.ne]: Topic.STATUSES.draft
+                }
+            },
+            attributes: ['id']
+        });
+        if (!publicTopic) {
+            return res.notFound();
+        }
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
         const order = req.query.order;
         let sortOrder = req.query.sortOrder || 'ASC';
@@ -321,8 +340,11 @@ module.exports = function (app) {
      */
     app.get('/api/users/:userId/topics/:topicId/members/groups', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async function (req, res, next) {
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
         const order = req.query.order;
         let sortOrder = req.query.sortOrder || 'ASC';
@@ -429,6 +451,10 @@ module.exports = function (app) {
         if (!Array.isArray(groupIds)) {
             groupIds = [groupIds];
         }
+        const uniqueGroupIds = [...new Set(groupIds.filter(Boolean))];
+        if (!uniqueGroupIds.length) {
+            throw new Error('Access denied');
+        }
 
         const LEVELS = {
             none: 0, // Enables to override inherited permissions.
@@ -458,44 +484,28 @@ module.exports = function (app) {
                 GROUP BY id, uid, level;`,
                 {
                     replacements: {
-                        groupIds: groupIds,
+                        groupIds: uniqueGroupIds,
                         userId: userId,
                         level: minRequiredLevel
                     },
                     type: db.QueryTypes.SELECT,
                     raw: true
                 }
-            )
+            );
 
-        if (result && result.length) {
-            if (result.length < groupIds.length) {
-                return Promise.reject();
-            }
-            const checked = [];
-            result.forEach((row) => {
-                checked.push(
-                    new Promise((reject, resolve) => {
-                        const blevel = row.level;
-                        if (LEVELS[minRequiredLevel] > LEVELS[blevel] && row.isPublic === true) {
-                            logger.warn('Access denied to topic due to member without permissions trying to delete user! ', 'userId:', userId);
-
-                            throw new Error('Access denied');
-                        }
-                        resolve();
-                    })
-                );
-            });
-            await Promise.all(checked)
-                .catch((err) => {
-                    if (err) {
-                        return Promise.reject(err);
-                    }
-                });
-
-            return result;
-        } else {
-            return Promise.reject();
+        if (!result || result.length < uniqueGroupIds.length) {
+            throw new Error('Access denied');
         }
+
+        for (const row of result) {
+            const blevel = row.level;
+            if (!blevel || LEVELS[minRequiredLevel] > LEVELS[blevel]) {
+                logger.warn('Access denied to topic due to member without permissions trying to use group! ', 'userId:', userId);
+                throw new Error('Access denied');
+            }
+        }
+
+        return result;
     };
 
     /**

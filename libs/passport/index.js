@@ -30,7 +30,7 @@ module.exports = function (app) {
     const UserConnection = models.UserConnection;
 
     const _findOrCreateUser = async (connectionId, source, profile, req) => {
-        logger.info(`${source} responded with profile: `, profile);
+        logger.info(`${source} responded for user id:`, profile?.id);
         const sourceId = profile.id;
         const userConnectionInfo = await UserConnection.findOne({
             where: {
@@ -41,24 +41,49 @@ module.exports = function (app) {
         });
         let user, created;
         if (!userConnectionInfo) {
+            const primaryEmailObj = Array.isArray(profile.emails) && profile.emails[0] ? profile.emails[0] : null;
+            if (connectionId === UserConnection.CONNECTION_IDS.google && primaryEmailObj && primaryEmailObj.verified === false) {
+                const err = new Error('OAuth email is not verified.');
+                err.status = 403;
+                throw err;
+            }
+
             let email = profile.email;
 
-            if (!email && profile.emails.length) {
+            if (!email && profile.emails && profile.emails.length) {
                 email = profile.emails[0].value;
+            }
+            if (!req.user?.id && !email) {
+                const err = new Error('Email address is required from OAuth provider.');
+                err.status = 400;
+                throw err;
             }
             const displayName = profile.displayName || util.emailToDisplayName(email);
             let imageUrl = null;
             if (source === User.SOURCES.facebook) {
                 imageUrl = 'https://graph.facebook.com/:id/picture?type=large'.replace(':id', sourceId);
             } else {
-                imageUrl = profile.photos[0]?.value?.split('?')[0];
+                imageUrl = profile.photos?.[0]?.value?.split('?')[0] || null;
             }
 
             await db.transaction(async function (t) {
                 if (!req.user?.id) {
-                    [user, created] = await User.findOrCreate({
+                    const existingUser = await User.findOne({
                         where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
-                        defaults: {
+                        transaction: t
+                    });
+
+                    if (existingUser) {
+                        // Prevent account takeover of an unverified local password-protected account via unauthenticated OAuth email match
+                        if (!existingUser.emailIsVerified && existingUser.password) {
+                            const err = new Error('Account email must be verified before linking external login.');
+                            err.status = 403;
+                            throw err;
+                        }
+                        user = existingUser;
+                        created = false;
+                    } else {
+                        user = await User.create({
                             name: displayName,
                             email: email,
                             password: null,
@@ -66,14 +91,15 @@ module.exports = function (app) {
                             imageUrl: imageUrl,
                             source: source,
                             sourceId: sourceId
-                        },
-                        transaction: t
-                    });
+                        }, { transaction: t });
+                        created = true;
+                    }
                 } else {
                     user = await User.findOne({
                         where: {
                             id: req.user.id
-                        }
+                        },
+                        transaction: t
                     });
                 }
 
@@ -141,50 +167,54 @@ module.exports = function (app) {
         });
 
         // GOOGLE
-        passport.use(new GoogleStrategy(
-            {
-                clientID: config.passport.google.clientId,
-                clientSecret: config.passport.google.clientSecret,
-                callbackURL: urlLib.getApi(config.passport.google.callbackUrl),
-                userProfileURL: 'https://www.googleapis.com/oauth2/v3/userinfo',
-                passReqToCallback: true // http://passportjs.org/guide/authorize/#association_in_verify_callback
-            },
-            async function (req, accessToken, refreshToken, profile, done) {
-                logger.debug('Google responded with profile: ', profile);
+        if (config.passport?.google?.clientId && config.passport?.google?.clientSecret) {
+            passport.use(new GoogleStrategy(
+                {
+                    clientID: config.passport.google.clientId,
+                    clientSecret: config.passport.google.clientSecret,
+                    callbackURL: urlLib.getApi(config.passport.google.callbackUrl),
+                    userProfileURL: 'https://www.googleapis.com/oauth2/v3/userinfo',
+                    passReqToCallback: true // http://passportjs.org/guide/authorize/#association_in_verify_callback
+                },
+                async function (req, accessToken, refreshToken, profile, done) {
+                    logger.debug('Google responded for user id:', profile?.id);
 
-                try {
-                    const user = await _findOrCreateUser(UserConnection.CONNECTION_IDS.google, User.SOURCES.google, profile, req);
+                    try {
+                        const user = await _findOrCreateUser(UserConnection.CONNECTION_IDS.google, User.SOURCES.google, profile, req);
 
-                    return done(null, user.toJSON());
-                } catch (err) {
-                    console.log(err);
-                    done(err);
+                        return done(null, user.toJSON());
+                    } catch (err) {
+                        logger.error(err);
+                        done(err);
+                    }
                 }
-            }
-        ));
+            ));
+        }
 
         // FACEBOOK
-        passport.use(new FacebookStrategy(
-            {
-                clientID: config.passport.facebook.clientId,
-                clientSecret: config.passport.facebook.clientSecret,
-                callbackURL: urlLib.getApi(config.passport.facebook.callbackUrl),
-                enableProof: false,
-                profileFields: ['id', 'displayName', 'cover', 'email'],
-                passReqToCallback: true
-            },
-            async function (req, accessToken, refreshToken, profile, done) {
-                logger.info('Facebook responded with profile: ', profile);
-                try {
-                    const user = await _findOrCreateUser(UserConnection.CONNECTION_IDS.facebook, User.SOURCES.facebook, profile, req);
+        if (config.passport?.facebook?.clientId && config.passport?.facebook?.clientSecret) {
+            passport.use(new FacebookStrategy(
+                {
+                    clientID: config.passport.facebook.clientId,
+                    clientSecret: config.passport.facebook.clientSecret,
+                    callbackURL: urlLib.getApi(config.passport.facebook.callbackUrl),
+                    enableProof: true,
+                    profileFields: ['id', 'displayName', 'cover', 'email'],
+                    passReqToCallback: true
+                },
+                async function (req, accessToken, refreshToken, profile, done) {
+                    logger.info('Facebook responded for user id:', profile?.id);
+                    try {
+                        const user = await _findOrCreateUser(UserConnection.CONNECTION_IDS.facebook, User.SOURCES.facebook, profile, req);
 
-                    return done(null, user.toJSON());
-                } catch (err) {
-                    console.log(err);
-                    done(err);
+                        return done(null, user.toJSON());
+                    } catch (err) {
+                        logger.error(err);
+                        done(err);
+                    }
                 }
-            }
-        ));
+            ));
+        }
 
         // LOCAL
         passport.use(new LocalStrategy(
@@ -203,7 +233,17 @@ module.exports = function (app) {
                         where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email))
                     });
 
-                if (user && user.password === cryptoLib.getHash(password, 'sha256')) {
+                if (user && cryptoLib.verifyPassword(password, user.password)) {
+                    if (cryptoLib.isLegacyPasswordHash(user.password)) {
+                        try {
+                            await User.update(
+                                { password: cryptoLib.hashPassword(password) },
+                                { where: { id: user.id }, hooks: false, validate: false }
+                            );
+                        } catch (rehashErr) {
+                            logger.warn('Failed to upgrade legacy password hash for user', user.id, rehashErr.message);
+                        }
+                    }
                     const userData = user.toJSON();
                     userData.termsVersion = user.dataValues.termsVersion;
                     userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;

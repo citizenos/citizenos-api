@@ -86,7 +86,7 @@ module.exports = function (sequelize, DataTypes) {
                 }
             },
             password: {
-                type: DataTypes.STRING(64),
+                type: DataTypes.STRING(255),
                 comment: 'Password hash. NULL if User was created on invitation OR with another method like ESTEID, FB, Google.',
                 validate: {
                     isValidPassword: function (v) {
@@ -96,6 +96,11 @@ module.exports = function (sequelize, DataTypes) {
                         }
                     }
                 }
+            },
+            passwordChangedAt: {
+                type: DataTypes.DATE,
+                allowNull: true,
+                comment: 'Timestamp of last password change for invalidating older session tokens.'
             },
             passwordResetCode: {
                 type: DataTypes.UUID,
@@ -264,11 +269,11 @@ module.exports = function (sequelize, DataTypes) {
      * @see http://sequelize.readthedocs.org/en/latest/docs/hooks/
      */
     User.afterValidate(function (user, options) {
-        if (!user.password) {
+        if (!user.password || !user.changed('password') || cryptoLib.isScryptHash(user.password)) {
             return;
         }
 
-        user.password = cryptoLib.getHash(user.password, 'sha256');
+        user.password = cryptoLib.hashPassword(user.password);
         options.validate = false; // Stop validation from running twice!
     });
 

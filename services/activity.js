@@ -7,12 +7,9 @@
 module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
-    const { injectReplacements } = require('sequelize/lib/utils/sql');
     const _ = app.get('lodash');
+    const validator = app.get('validator');
     const cosActivities = app.get('cosActivities');
-    const loginCheck = app.get('middleware.loginCheck');
-    const topicService = app.get('topicService');
-    const groupLib = require('./group')(app);
 
     const Activity = models.Activity;
     const Group = models.Group;
@@ -23,38 +20,118 @@ module.exports = function (app) {
     const TopicMemberGroup = models.TopicMemberGroup;
     const VoteUserContainer = models.VoteUserContainer;
 
-    /**
-     * Read (List) public Topic Activities
-     */
+    const ACTIVITY_FEED_ALLOWED_FILTERS = ['Topic', 'Group', 'DiscussionComment', 'Vote', 'User', 'VoteList'];
 
-    const activitiesDataFunction = `
-        CREATE OR REPLACE FUNCTION pg_temp.getActivityData(uuid, text[], text[], text[])
-            RETURNS TABLE (id uuid, data jsonb, "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone, topicIds text[], topics jsonb, groups jsonb, users jsonb)
-            AS $$
-            SELECT DISTINCT
-            a.id,
-            a.data,
-            a."createdAt",
-            a."updatedAt",
-            a."deletedAt",
-            string_to_array(array_to_string($2, ','), ',') AS "topicIds",
-            jsonb_agg(t.*) AS topics,
-            jsonb_agg(g.*) AS groups,
-            jsonb_agg(u.*) AS users
-            FROM
-                "Activities" a
-                LEFT JOIN
-                    "Topics" t ON ARRAY[t.id::text] <@ string_to_array(array_to_string($2, ','), ',')
-                LEFT JOIN
-                    "Groups" g ON ARRAY[g.id::text] <@ string_to_array(array_to_string($3, ','), ',')
-                LEFT JOIN
-                    "Users" u ON ARRAY[u.id::text] <@ string_to_array(array_to_string($4, ','), ',')
-            WHERE a.id = $1
-            GROUP BY a.id
-            LIMIT 1
-            ;$$
-            LANGUAGE SQL IMMUTABLE ;
+    const ACTIVITY_DATA_LATERAL_JOINS = `
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(jsonb_agg(t.*), '[]'::jsonb) AS topics
+            FROM "Topics" t
+            WHERE ARRAY[t.id::text] <@ a."topicIds"
+        ) dt ON true
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(jsonb_agg(g.*), '[]'::jsonb) AS groups
+            FROM "Groups" g
+            WHERE ARRAY[g.id::text] <@ a."groupIds"
+        ) dg ON true
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(jsonb_agg(u.*), '[]'::jsonb) AS users
+            FROM "Users" u
+            WHERE ARRAY[u.id::text] <@ a."userIds"
+        ) du ON true
     `;
+
+    const buildUserScopeCtes = function (wherePartnerTopics, wherePartnerGroups) {
+        return `
+            user_topics AS (
+                SELECT t.id AS "topicId"
+                FROM "Topics" t
+                LEFT JOIN (
+                    SELECT "topicId", "userId", level::text AS level
+                    FROM "TopicMemberUsers"
+                    WHERE "deletedAt" IS NULL
+                ) AS tmup ON (tmup."topicId" = t.id AND tmup."userId" = :userId::uuid)
+                LEFT JOIN (
+                    SELECT tmg."topicId", gm."userId", MAX(tmg.level)::text AS level
+                    FROM "TopicMemberGroups" tmg
+                    LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
+                    WHERE tmg."deletedAt" IS NULL
+                        AND gm."deletedAt" IS NULL
+                    GROUP BY "topicId", "userId"
+                ) AS tmgp ON (tmgp."topicId" = t.id AND tmgp."userId" = :userId::uuid)
+                WHERE t.title IS NOT NULL
+                    ${wherePartnerTopics}
+                    AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'
+                UNION
+                SELECT id AS "topicId"
+                FROM "Topics"
+                WHERE "creatorId" = :userId::uuid
+                    ${wherePartnerTopics.replace(/t\."sourcePartnerId"/g, '"sourcePartnerId"')}
+            ),
+            user_groups AS (
+                SELECT g.id AS "groupId"
+                FROM "Groups" g
+                JOIN "GroupMemberUsers" gm ON (gm."groupId" = g.id)
+                WHERE gm."deletedAt" IS NULL
+                    AND gm."userId" = :userId::uuid
+                    ${wherePartnerGroups}
+                GROUP BY g.id
+                UNION
+                SELECT id AS "groupId"
+                FROM "Groups"
+                WHERE "creatorId" = :userId::uuid
+                    ${wherePartnerGroups.replace(/g\."sourcePartnerId"/g, '"sourcePartnerId"')}
+            ),
+            user_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                WHERE ARRAY[:userId::text] <@ a."userIds"
+            ),
+            user_as_actor_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                WHERE a."actorType" = 'User' AND a."actorId" = :userId::text
+            ),
+            user_topic_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                JOIN user_topics ut ON ARRAY[ut."topicId"::text] <@ a."topicIds"
+            ),
+            user_group_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                JOIN user_groups ug ON ARRAY[ug."groupId"::text] <@ a."groupIds"
+            )
+        `;
+    };
+
+    const buildPublicScopeCtes = function (wherePartnerTopics, wherePartnerGroups) {
+        return `
+            public_topics AS (
+                SELECT t.id AS "topicId"
+                FROM "Topics" t
+                WHERE t.title IS NOT NULL
+                    AND t.visibility = 'public'
+                    ${wherePartnerTopics}
+            ),
+            public_groups AS (
+                SELECT g.id AS "groupId"
+                FROM "Groups" g
+                WHERE g."visibility" = 'public'
+                    ${wherePartnerGroups}
+                GROUP BY g.id
+            ),
+            public_topic_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                JOIN public_topics ut ON ARRAY[ut."topicId"::text] <@ a."topicIds"
+            ),
+            public_group_activities AS (
+                SELECT a.id, a.data, a."topicIds", a."groupIds", a."userIds", a."createdAt", a."updatedAt", a."deletedAt"
+                FROM "Activities" a
+                JOIN public_groups ug ON ARRAY[ug."groupId"::text] <@ a."groupIds"
+            )
+        `;
+    };
 
     const buildActivityFeedIncludeString = function (req, visibility) {
         let queryInclude = req.query.include || [];
@@ -103,88 +180,22 @@ module.exports = function (app) {
         include.forEach(function (item) {
             switch (item) {
                 case 'user':
-                    includedSql.push(`SELECT
-                        ua.id,
-                        ua.data,
-                        ua."topicIds",
-                        ua."groupIds",
-                        ua."userIds",
-                        ua."createdAt",
-                        ua."updatedAt",
-                        ua."deletedAt"
-                    FROM
-                        pg_temp.getUserActivities(:userId) ua
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM user_activities`);
                     break;
                 case 'self':
-                    includedSql.push(`SELECT
-                        guaaa.id,
-                        guaaa.data,
-                        guaaa."topicIds",
-                        guaaa."groupIds",
-                        guaaa."userIds",
-                        guaaa."createdAt",
-                        guaaa."updatedAt",
-                        guaaa."deletedAt"
-                    FROM
-                        pg_temp.getUserAsActorActivities(:userId) guaaa
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM user_as_actor_activities`);
                     break;
                 case 'userTopics':
-                    includedSql.push(`SELECT
-                        guta.id,
-                        guta.data,
-                        guta."topicIds",
-                        guta."groupIds",
-                        guta."userIds",
-                        guta."createdAt",
-                        guta."updatedAt",
-                        guta."deletedAt"
-                    FROM
-                        pg_temp.getUserTopicActivities(:userId) guta
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM user_topic_activities`);
                     break;
                 case 'userGroups':
-                    includedSql.push(`SELECT
-                        guga.id,
-                        guga.data,
-                        guga."topicIds",
-                        guga."groupIds",
-                        guga."userIds",
-                        guga."createdAt",
-                        guga."updatedAt",
-                        guga."deletedAt"
-                    FROM
-                        pg_temp.getUserGroupActivities(:userId) guga
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM user_group_activities`);
                     break;
                 case 'publicTopics':
-                    includedSql.push(`SELECT
-                        guta.id,
-                        guta.data,
-                        guta."topicIds",
-                        guta."groupIds",
-                        guta."userIds",
-                        guta."createdAt",
-                        guta."updatedAt",
-                        guta."deletedAt"
-                    FROM
-                        pg_temp.getPublicTopicActivities() guta
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM public_topic_activities`);
                     break;
                 case 'publicGroups':
-                    includedSql.push(`SELECT
-                        guga.id,
-                        guga.data,
-                        guga."topicIds",
-                        guga."groupIds",
-                        guga."userIds",
-                        guga."createdAt",
-                        guga."updatedAt",
-                        guga."deletedAt"
-                    FROM
-                        pg_temp.getPublicGroupActivities() guga
-                    `);
+                    includedSql.push(`SELECT id, data, "topicIds", "groupIds", "userIds", "createdAt", "updatedAt", "deletedAt" FROM public_group_activities`);
                     break;
                 default:
                 // Do nothing
@@ -202,12 +213,12 @@ module.exports = function (app) {
          * @todo Think of how to handle anonymous ideas.
          * @todo Think of how to move this to the SQL query.
         */
-        let activities = allActivities.filter((it) => it.data.actor.id !== null)
+        let activities = allActivities.filter((it) => it.data.actor.id !== null);
 
         /**
          * Filter out activities with draft status.
          */
-        activities = activities.filter((it) => it.data.object.status !== "draft")
+        activities = activities.filter((it) => it.data.object.status !== 'draft');
 
         const returnList = [];
         activities.forEach(function (activity) {
@@ -220,8 +231,10 @@ module.exports = function (app) {
                 const actor = _.find(activity.users, function (o) {
                     return o.id === activity.data.actor.id;
                 });
-                activity.actor.company = actor.company;
-                activity.actor.name = actor.name;
+                if (actor) {
+                    activity.actor.company = actor.company;
+                    activity.actor.name = actor.name;
+                }
             }
             if (activity.data.object[0] && activity.data.object[0]['@type'] === 'VoteList') {
                 returnActivity.data.actor = {
@@ -253,7 +266,7 @@ module.exports = function (app) {
                             delete returnActivity.data[field].description;
                             if (field === 'origin' && activity.data.type === 'Update') break;
                             topic = _.find(activity.topics, function (t) {
-                                return t.id === activity.data[field].id
+                                return t.id === activity.data[field].id;
                             });
                             object = Topic.build(topic).toJSON();
                             object['@type'] = activity.data[field]['@type'];
@@ -265,7 +278,7 @@ module.exports = function (app) {
                             delete returnActivity.data[field].creator;
                             if (field === 'origin' && activity.data.type === 'Update') break;
                             group = _.find(activity.groups, function (t) {
-                                return t.id === activity.data[field].id
+                                return t.id === activity.data[field].id;
                             });
                             object = Group.build(group).toJSON();
                             object['@type'] = activity.data[field]['@type'];
@@ -280,14 +293,14 @@ module.exports = function (app) {
                             delete returnActivity.data[field].language;
                             if (field === 'origin' && activity.data.type === 'Update') break;
                             user = _.find(activity.users, function (t) {
-                                return t.id === activity.data[field].id
+                                return t.id === activity.data[field].id;
                             });
                             object = User.build(user).toJSON();
                             object['@type'] = activity.data[field]['@type'];
-                            if (activity.data[field].level) { // FIXME: HACK? Invite event, putting level here, not sure it belongs here, but.... https://github.com/citizenos/citizenos-fe/issues/112 https://github.com/w3c/activitystreams/issues/506
+                            if (activity.data[field].level) {
                                 object.level = activity.data[field].level;
                             }
-                            if (activity.data[field].inviteId) { // FIXME: HACK? Invite event, putting level here, not sure it belongs here, but.... https://github.com/citizenos/citizenos-fe/issues/112 https://github.com/w3c/activitystreams/issues/506
+                            if (activity.data[field].inviteId) {
                                 object.inviteId = activity.data[field].inviteId;
                             }
 
@@ -304,7 +317,7 @@ module.exports = function (app) {
                             delete returnActivity.data[field].description;
                             if (field === 'origin' && activity.data.type === 'Update') break;
                             topic = _.find(activity.topics, function (t) {
-                                return t.id === activity.data[field].topicId
+                                return t.id === activity.data[field].topicId;
                             });
                             object = Topic.build(topic).toJSON();
                             object['@type'] = activity.data[field]['@type'];
@@ -324,17 +337,9 @@ module.exports = function (app) {
                             object = GroupMemberUser.build(activity.data[field]).toJSON();
                             object['@type'] = activity.data[field]['@type'];
                             break;
-                        case 'TopicJoin': // https://github.com/citizenos/citizenos-fe/issues/311
-                        case 'GroupJoin': // https://github.com/citizenos/citizenos-fe/issues/325
+                        case 'TopicJoin':
+                        case 'GroupJoin':
                             object = activity.data[field];
-
-                            // At the moment, we have no Activity feed data modifications based on User access level.
-                            // That is, every objects activity and it's data is visible to EVERY User that has access to the object.
-                            // When a token can ONLY be modified and shared by admin level Users, we CANNOT leak the token to Users with lesser permissions.
-                            // Instead of taking on the journey (LONG ONE) to filter/mask data based on permissions, I take the shortcut of masking the token in the feed for ALL Users.
-                            // IDEALLY I FEEL like all the filtering SHOULD be done in the Models "toJSON(permission)" function which MUST then be used for filtering API output as well.
-                            // @see https://github.com/citizenos/citizenos-fe/issues/311
-                            // @see https://github.com/citizenos/citizenos-fe/issues/325
 
                             if (object.token) {
                                 object.token = object.token.replace(object.token.substr(2, 8), '********');
@@ -355,30 +360,25 @@ module.exports = function (app) {
                             object = activity.data[field];
                     }
 
-                    // If the there is "topicId" present in the origin/target/object, it is not a Topic object.
-                    // To show Topic title in the feed, we need to populate these objects with "topicTitle" property.
-                    // Example cases are TopicMemberUsers level change activity, TopicJoin link change activity etc which have no Topic object in them.
-                    // @see https://github.com/citizenos/citizenos-fe/issues/311
                     if (object && object.topicId) {
-                        const topic = returnActivity.topics.find(function (el) {
+                        const tMatch = returnActivity.topics.find(function (el) {
                             return el.id === object.topicId;
                         });
-                        object.topicTitle = topic.title;
+                        if (tMatch) object.topicTitle = tMatch.title;
                     }
 
-                    // @see https://github.com/citizenos/citizenos-fe/issues/325
                     if (object && object.groupId) {
-                        const group = returnActivity.groups.find(function (el) {
+                        const gMatch = returnActivity.groups.find(function (el) {
                             return el.id === object.groupId;
                         });
-                        object.groupName = group.name;
+                        if (gMatch) object.groupName = gMatch.name;
                     }
 
                     if (object && object.userId) {
-                        const user = returnActivity.users.find(function (el) {
+                        const uMatch = returnActivity.users.find(function (el) {
                             return el.id === object.userId;
                         });
-                        object.userName = user.name;
+                        if (uMatch) object.userName = uMatch.name;
                     }
                 } else if (activity.data.object && activity.data.object.object) {
                     if (activity.data.object.object['@type'] === 'Topic') {
@@ -395,7 +395,7 @@ module.exports = function (app) {
             delete returnActivity.topics;
             delete returnActivity.users;
             delete returnActivity.groups;
-            delete returnActivity.data.context; // Remove "context" which is for debugging purposes but MAY expose unwanted data to the end User. - https://github.com/citizenos/citizenos-fe/issues/325
+            delete returnActivity.data.context;
 
             returnList.push(returnActivity);
         });
@@ -418,31 +418,35 @@ module.exports = function (app) {
             }
             const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
             let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+            if (limit > limitMax || limit < 1) limit = limitDefault;
+
             let visibilityCondition = '';
             if (visibility) {
                 visibilityCondition = 't.visibility = :visibility AND';
             }
 
-            if (limit > limitMax) limit = limitDefault;
-
-            const allowedFilters = ['Topic', 'Group', 'DiscussionComment', 'Vote', 'User', 'VoteList'];
             let queryFilters = req.query.filter || [];
             if (queryFilters && !Array.isArray(queryFilters)) {
                 queryFilters = [queryFilters];
             }
 
             const filters = queryFilters.filter(function (item, key, input) {
-                return allowedFilters.indexOf(item) > -1 && (input.indexOf(item) === key);
+                return ACTIVITY_FEED_ALLOWED_FILTERS.indexOf(item) > -1 && (input.indexOf(item) === key);
             });
 
             let filterSql = '';
-
             if (filters.length) {
-                const filtersEscaped = filters.map(function (filter) {
-                    return db.escape(filter);
-                });
-                filterSql += `AND a.data#>>'{object, @type}' IN (${filtersEscaped.join(',')}) OR a.data#>>'{object, 0, @type}' IN (${filtersEscaped.join(',')}) `;
+                filterSql = `AND (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters))`;
             }
+
+            const viewConditionSql = userId ? `
+                OR (
+                    a.data @> '{"type": "View"}'
+                    AND a."actorType" = 'User'
+                    AND a."actorId" = :userId::text
+                    AND a.data#>>'{object, @type}' = 'Activity'
+                )
+            ` : '';
 
             await db.transaction(async function (t) {
                 const activity = Activity.build({
@@ -452,39 +456,47 @@ module.exports = function (app) {
                     }
                 });
 
-                const queryString = injectReplacements(`SELECT
-                    ad.*
-                    FROM
-                    (SELECT
-                        a.id, a."topicIds", a."groupIds", a."userIds"
-                        FROM
-                        "Activities" a
+                const results = await db.query(
+                    `SELECT
+                        a.id,
+                        a.data,
+                        a."createdAt",
+                        a."updatedAt",
+                        a."deletedAt",
+                        a."topicIds",
+                        dt.topics,
+                        dg.groups,
+                        du.users
+                    FROM (
+                        SELECT a.id, a.data, a."createdAt", a."updatedAt", a."deletedAt", a."topicIds", a."groupIds", a."userIds"
+                        FROM "Activities" a
                         JOIN "Topics" t ON t.id = :topicId
-                        WHERE
-                        ${visibilityCondition}
-                        ARRAY[:topicId] <@  a."topicIds" AND a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR  ( ARRAY[:topicId] <@  a."topicIds" AND a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId)
-                        ${filterSql}
-                        OR
-                        (a.data@>'{"type": "View"}'
-                        AND
-                        a."actorType" = 'User'
-                        AND
-                        a."actorId" = :userId
-                        AND
-                        a.data#>>'{object, @type}' = 'Activity')
+                        WHERE (
+                            (
+                                ${visibilityCondition}
+                                ARRAY[:topicId] <@ a."topicIds"
+                                AND (
+                                    a.data#>>'{object, @type}' <> 'UserNotificationSettings'
+                                    OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text)
+                                )
+                                ${filterSql}
+                            )
+                            ${viewConditionSql}
+                        )
                         ORDER BY a."updatedAt" DESC
-                        LIMIT :limit OFFSET :offset) a
-                    JOIN pg_temp.getActivityData(a.id, a."topicIds", a."groupIds", a."userIds") ad ON ad."id" = a.id
-                    ORDER BY ad."updatedAt" DESC
-                    ;`, db.dialect, {
-                    topicId: topicId,
-                    userId: userId,
-                    visibility: visibility,
-                    limit: limit,
-                    offset: offset
-                });
-                const results = await db.query(`${activitiesDataFunction} ${queryString}`,
+                        LIMIT :limit OFFSET :offset
+                    ) a
+                    ${ACTIVITY_DATA_LATERAL_JOINS}
+                    ORDER BY a."updatedAt" DESC;`,
                     {
+                        replacements: {
+                            topicId: topicId,
+                            userId: userId,
+                            visibility: visibility,
+                            filters: filters,
+                            limit: limit,
+                            offset: offset
+                        },
                         type: db.QueryTypes.SELECT,
                         transaction: t,
                         nest: true,
@@ -493,17 +505,16 @@ module.exports = function (app) {
                 );
 
                 if (userId && !visibility) {
-                    await cosActivities
-                        .viewActivityFeedActivity(
-                            activity,
-                            {
-                                type: 'User',
-                                id: req.user.userId,
-                                ip: req.ip
-                            },
-                            req.method + ' ' + req.path,
-                            t
-                        )
+                    await cosActivities.viewActivityFeedActivity(
+                        activity,
+                        {
+                            type: 'User',
+                            id: req.user.userId,
+                            ip: req.ip
+                        },
+                        req.method + ' ' + req.path,
+                        t
+                    );
                 }
 
                 const finalResults = parseActivitiesResults(results);
@@ -516,14 +527,6 @@ module.exports = function (app) {
             return next(err);
         }
     };
-
-
-
-
-
-
-
-
 
     const topicUnreadActivitiesCount = async (req, res, next, visibility) => {
         const userId = req.user?.userId;
@@ -537,370 +540,144 @@ module.exports = function (app) {
             return res.ok({ count: 0 });
         }
         try {
-
-            const query = injectReplacements(`
-                SELECT
-                        COUNT(uac.id) AS count
-                    FROM
-                        (
-                            SELECT
-                            a.*
-                            FROM
-                            (
-                                SELECT a.id, a."topicIds", a."groupIds", a."userIds", a."updatedAt", a."createdAt"
-                                FROM
-                                "Activities" a
-                                JOIN "Topics" t ON t.id = :topicId
-                                WHERE
-                                ${visibilityCondition}
-                                ARRAY[:topicId] <@  a."topicIds"
-                                OR
-                                a.data@>'{"type": "View"}'
-                                AND
-                                a."actorType" = 'User'
-                                AND
-                                a."actorId" = :userId
-                                AND
-                                a.data#>>'{object, @type}' = 'Activity'
-                                ORDER BY a."updatedAt" DESC
-                            ) a
-                            ORDER BY a."updatedAt" DESC
-                        ) uac
+            const results = await db.query(
+                `SELECT COUNT(uac.id) AS count
+                FROM (
+                    SELECT a.id, a."topicIds", a."groupIds", a."userIds", a."updatedAt", a."createdAt"
+                    FROM "Activities" a
+                    JOIN "Topics" t ON t.id = :topicId
+                    WHERE (
+                        (${visibilityCondition} ARRAY[:topicId] <@ a."topicIds")
+                        OR (
+                            a.data @> '{"type": "View"}'
+                            AND a."actorType" = 'User'
+                            AND a."actorId" = :userId::text
+                            AND a.data#>>'{object, @type}' = 'Activity'
+                        )
+                    )
+                    ORDER BY a."updatedAt" DESC
+                ) uac
                 JOIN (
-                    SELECT
-                        va.id,
-                        va."updatedAt"
+                    SELECT va.id, va."updatedAt"
                     FROM "Activities" va
-                    WHERE
-                        va."actorType" = 'User' AND va."actorId" = :userId::text
-                    AND va.data@>'{"type": "View"}'
-                    AND va.data#>>'{object, @type}' = 'Activity'
+                    WHERE va."actorType" = 'User'
+                        AND va."actorId" = :userId::text
+                        AND va.data @> '{"type": "View"}'
+                        AND va.data#>>'{object, @type}' = 'Activity'
                     UNION
-                    SELECT
-                        '00000000-0000-0000-0000-000000000000'::uuid AS id,
-                        DATE('2000-10-10') as "updatedAt"
-                    ORDER BY "updatedAt" DESC LIMIT 1
-                ) ua ON ua.id = ua.id
-                WHERE
-                    uac.id <> ua.id
-                    AND
-                    uac."createdAt" > ua."updatedAt"
-                OR
-                    uac.id <> ua.id
-                    AND
-                    uac."updatedAt" > ua."updatedAt"
-                ;`, db.dialect, { visibility, userId: userId, topicId: topicId });
-
-            const results = await db
-                .query(query,
-                    {
-                        type: db.QueryTypes.SELECT,
-                        raw: true,
-                        nest: true
-                    }
-                );
+                    SELECT '00000000-0000-0000-0000-000000000000'::uuid AS id, DATE('2000-10-10') AS "updatedAt"
+                    ORDER BY "updatedAt" DESC
+                    LIMIT 1
+                ) ua ON true
+                WHERE uac.id <> ua.id
+                    AND (uac."createdAt" > ua."updatedAt" OR uac."updatedAt" > ua."updatedAt");`,
+                {
+                    replacements: {
+                        visibility,
+                        userId,
+                        topicId
+                    },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
 
             return res.ok(results[0]);
-
         } catch (err) {
             return next(err);
         }
-    }
-
-
-
-
+    };
 
     const userUnreadActivitiesCount = async function (req, res, next) {
         const userId = req.user.userId;
         const sourcePartnerId = req.query.sourcePartnerId;
 
-        // All partners should see only Topics created by their site, but our own app sees all.
-        let wherePartnerTopics = '';
-        let wherePartnerGroups = '';
-        if (sourcePartnerId) {
-            wherePartnerTopics = injectReplacements(` AND t."sourcePartnerId" = :sourcePartnerId `, db.dialect, { sourcePartnerId });
-            wherePartnerGroups = injectReplacements(`' AND g."sourcePartnerId" = :sourcePartnerId `, db.dialect, { sourcePartnerId });
+        if (sourcePartnerId && !validator.isUUID(String(sourcePartnerId), 4)) {
+            return res.badRequest('Invalid sourcePartnerId');
         }
+
+        const wherePartnerTopics = sourcePartnerId ? ' AND t."sourcePartnerId" = :sourcePartnerId ' : '';
+        const wherePartnerGroups = sourcePartnerId ? ' AND g."sourcePartnerId" = :sourcePartnerId ' : '';
+
         try {
-            const queryFunctions = `
-                CREATE OR REPLACE FUNCTION pg_temp.getUserTopics(uuid)
-                    RETURNS TABLE("topicId" uuid)
-                    AS $$
-                        SELECT
-                                t.id
-                        FROM "Topics" t
-                        LEFT JOIN (
-                            SELECT
-                                tmu."topicId",
-                                tmu."userId",
-                                tmu.level::text AS level
-                            FROM "TopicMemberUsers" tmu
-                            WHERE tmu."deletedAt" IS NULL
-                        ) AS tmup ON (tmup."topicId" = t.id AND tmup."userId" = $1)
-                        LEFT JOIN (
-                            SELECT
-                                tmg."topicId",
-                                gm."userId",
-                                MAX(tmg.level)::text AS level
-                            FROM "TopicMemberGroups" tmg
-                                LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
-                            WHERE tmg."deletedAt" IS NULL
-                            AND gm."deletedAt" IS NULL
-                            GROUP BY "topicId", "userId"
-                        ) AS tmgp ON (tmgp."topicId" = t.id AND tmgp."userId" = $1)
-                        LEFT JOIN "Users" c ON (c.id = t."creatorId")
-                        WHERE
-                            t.title IS NOT NULL
-                            ${wherePartnerTopics}
-                            AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'
-                        ORDER BY t."updatedAt" DESC
-                    ; $$
-                LANGUAGE SQL IMMUTABLE ;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserGroups(uuid)
-                    RETURNS TABLE("groupId" uuid)
-                    AS $$
-                        SELECT
-                            g.id
-                        FROM "Groups" g
-                            JOIN "GroupMemberUsers" gm ON (gm."groupId" = g.id)
-                            JOIN "Users" c ON (c.id = g."creatorId")
-                            JOIN (
-                                SELECT "groupId", count("userId") AS "count"
-                                FROM "GroupMemberUsers"
-                                WHERE "deletedAt" IS NULL
-                                GROUP BY "groupId"
-                            ) AS mc ON (mc."groupId" = g.id)
-                            LEFT JOIN (
-                                SELECT
-                                    tmg."groupId",
-                                    count(tmg."topicId") AS "count"
-                                FROM "TopicMemberGroups" tmg
-                                WHERE tmg."deletedAt" IS NULL
-                                GROUP BY tmg."groupId"
-                            ) AS gtc ON (gtc."groupId" = g.id)
-                            LEFT JOIN (
-                                SELECT
-                                    tmg."groupId",
-                                    tmg."topicId",
-                                    t.title
-                                FROM "TopicMemberGroups" tmg
-                                    LEFT JOIN "Topics" t ON (t.id = tmg."topicId")
-                                WHERE tmg."deletedAt" IS NULL
-                                ORDER BY t."updatedAt" ASC
-                            ) AS gt ON (gt."groupId" = g.id)
-                        WHERE gm."deletedAt" is NULL
-                            ${wherePartnerGroups}
-                            AND gm."userId" = $1
-                        GROUP BY g.id
-                        ORDER BY g."updatedAt" DESC, g.id
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserTopicActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getUserTopics($1) ut
-                            WHERE
-                            ARRAY[ut."topicId"::text] <@ (a."topicIds")
-                            ORDER BY a."updatedAt" DESC
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserGroupActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getUserGroups($1) ug
-                            WHERE
-                            ARRAY[ug."groupId"::text] <@ (a."groupIds")
-                            ORDER BY a."updatedAt" DESC
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION  pg_temp.getUserActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a
-                            WHERE
-                            ARRAY[$1::text] <@ (a."userIds")
-                            ORDER BY a."updatedAt" DESC
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION  pg_temp.getUserAsActorActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a
-                            WHERE
-                                a."actorType" = 'User' AND a."actorId" = $1::text
-                            ORDER BY a."updatedAt" DESC
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-            `;
-            const query = injectReplacements(`
-                SELECT
-                        COUNT(uac.id) AS count
-                    FROM
-                        (
-                            SELECT
-                                ua.id,
-                                ua.data,
-                                ua."createdAt",
-                                ua."updatedAt",
-                                ua."deletedAt"
-                            FROM
-                                pg_temp.getUserActivities(:userId) ua
-                            UNION
-                            SELECT
-                                guta.id,
-                                guta.data,
-                                guta."createdAt",
-                                guta."updatedAt",
-                                guta."deletedAt"
-                            FROM
-                                pg_temp.getUserTopicActivities(:userId) guta
-                            UNION
-                            SELECT
-                                guga.id,
-                                guga.data,
-                                guga."createdAt",
-                                guga."updatedAt",
-                                guga."deletedAt"
-                            FROM
-                                pg_temp.getUserGroupActivities(:userId) guga
-                            UNION
-                            SELECT
-                                guaaa.id,
-                                guaaa.data,
-                                guaaa."createdAt",
-                                guaaa."updatedAt",
-                                guaaa."deletedAt"
-                            FROM
-                                pg_temp.getUserAsActorActivities(:userId) guaaa
-                        ) uac
-                JOIN (
-                    SELECT
-                        va.id,
-                        va."updatedAt"
-                    FROM "Activities" va
-                    WHERE
-                        va."actorType" = 'User' AND va."actorId" = :userId::text
-                    AND va.data@>'{"type": "View"}'
-                    AND va.data#>>'{object, @type}' = 'Activity'
+            const results = await db.query(
+                `WITH
+                ${buildUserScopeCtes(wherePartnerTopics, wherePartnerGroups)}
+                SELECT COUNT(uac.id) AS count
+                FROM (
+                    SELECT id, data, "createdAt", "updatedAt", "deletedAt" FROM user_activities
                     UNION
-                    SELECT
-                        '00000000-0000-0000-0000-000000000000'::uuid AS id,
-                        DATE('2000-10-10') as "updatedAt"
-                    ORDER BY "updatedAt" DESC LIMIT 1
-                ) ua ON ua.id = ua.id
-                WHERE
-                    uac.id <> ua.id
-                    AND
-                    uac."createdAt" > ua."updatedAt"
-                OR
-                    uac.id <> ua.id
-                    AND
-                    uac."updatedAt" > ua."updatedAt"
-                ;`, db.dialect, { userId: userId });
-
-            const results = await db
-                .query(`${queryFunctions} ${query}`,
-                    {
-                        type: db.QueryTypes.SELECT,
-                        raw: true,
-                        nest: true
-                    }
-                );
+                    SELECT id, data, "createdAt", "updatedAt", "deletedAt" FROM user_topic_activities
+                    UNION
+                    SELECT id, data, "createdAt", "updatedAt", "deletedAt" FROM user_group_activities
+                    UNION
+                    SELECT id, data, "createdAt", "updatedAt", "deletedAt" FROM user_as_actor_activities
+                ) uac
+                JOIN (
+                    SELECT va.id, va."updatedAt"
+                    FROM "Activities" va
+                    WHERE va."actorType" = 'User'
+                        AND va."actorId" = :userId::text
+                        AND va.data @> '{"type": "View"}'
+                        AND va.data#>>'{object, @type}' = 'Activity'
+                    UNION
+                    SELECT '00000000-0000-0000-0000-000000000000'::uuid AS id, DATE('2000-10-10') AS "updatedAt"
+                    ORDER BY "updatedAt" DESC
+                    LIMIT 1
+                ) ua ON true
+                WHERE uac.id <> ua.id
+                    AND (uac."createdAt" > ua."updatedAt" OR uac."updatedAt" > ua."updatedAt");`,
+                {
+                    replacements: {
+                        userId,
+                        sourcePartnerId
+                    },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
 
             return res.ok(results[0]);
-
         } catch (err) {
             return next(err);
         }
-
     };
 
     const activitiesList = async function (req, res, next, visibility) {
         try {
             const limitMax = 50;
             const limitDefault = 10;
-            const allowedFilters = ['Topic', 'Group', 'DiscussionComment', 'Vote', 'User', 'VoteList'];
-            let userId;
+            let userId = null;
 
             if (req.user) {
                 userId = req.user.userId;
             }
             const sourcePartnerId = req.query.sourcePartnerId;
+            if (sourcePartnerId && !validator.isUUID(String(sourcePartnerId), 4)) {
+                return res.badRequest('Invalid sourcePartnerId');
+            }
+
             const page = parseInt(req.query.page, 10);
             let offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
             let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
 
-            const includeSql = injectReplacements(buildActivityFeedIncludeString(req, visibility), db.dialect, { userId: userId });
+            const includeSql = buildActivityFeedIncludeString(req, visibility);
             let queryFilters = req.query.filter || [];
             if (queryFilters && !Array.isArray(queryFilters)) {
                 queryFilters = [queryFilters];
             }
 
             const filters = queryFilters.filter(function (item, key, input) {
-                return allowedFilters.indexOf(item) > -1 && (input.indexOf(item) === key);
+                return ACTIVITY_FEED_ALLOWED_FILTERS.indexOf(item) > -1 && (input.indexOf(item) === key);
             });
 
-            let where = ``;
-
+            let where = '';
             if (filters.length) {
-                const filtersEscaped = filters.map(function (filter) {
-                    return db.escape(filter);
-                });
-                where += `a.data#>>'{object, @type}' IN (${filtersEscaped.join(',')}) OR a.data#>>'{object, 0, @type}' IN (${filtersEscaped.join(',')}) `;
+                where = `WHERE (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters))`;
             } else if (userId) {
-                where = injectReplacements(`a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR  (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId ) `, db.dialect, { userId: req.user.userId });
-            }
-
-            if (where) {
-                where = 'WHERE ' + where;
+                where = `WHERE (a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text))`;
             }
 
             if (page && page > 0) {
@@ -908,393 +685,91 @@ module.exports = function (app) {
                 limit = limitDefault;
             }
 
-            if (limit > limitMax) limit = limitDefault;
+            if (limit > limitMax || limit < 1) limit = limitDefault;
 
-            // All partners should see only Topics created by their site, but our own app sees all.
-            let wherePartnerTopics = '';
-            let wherePartnerGroups = '';
-            if (sourcePartnerId) {
-                wherePartnerTopics = injectReplacements(` AND t."sourcePartnerId" = :sourcePartnerId `, db.dialect, { sourcePartnerId });
-                wherePartnerGroups = injectReplacements(` AND g."sourcePartnerId" = :sourcePartnerId `, db.dialect, { sourcePartnerId });
-            }
+            const wherePartnerTopics = sourcePartnerId ? ' AND t."sourcePartnerId" = :sourcePartnerId ' : '';
+            const wherePartnerGroups = sourcePartnerId ? ' AND g."sourcePartnerId" = :sourcePartnerId ' : '';
 
-            const query = `
-                ${activitiesDataFunction}
-                CREATE OR REPLACE FUNCTION pg_temp.getPublicTopics()
-                    RETURNS TABLE("topicId" uuid)
-                    AS $$
-                        SELECT
-                                t.id
-                        FROM "Topics" t
-                            LEFT JOIN "Users" c ON (c.id = t."creatorId")
-                        WHERE
-                            t.title IS NOT NULL
-                            AND t.visibility = 'public'
-                            ${wherePartnerTopics}
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getPublicGroups()
-                    RETURNS TABLE("groupId" uuid)
-                    AS $$
-                        SELECT
-                            g.id
-                        FROM "Groups" g
-                        WHERE g."visibility" = 'public'
-                            ${wherePartnerGroups}
-                        GROUP BY g.id
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserTopics(uuid)
-                    RETURNS TABLE("topicId" uuid)
-                    AS $$
-                        SELECT
-                                t.id
-                        FROM "Topics" t
-                            LEFT JOIN (
-                                SELECT
-                                    "topicId",
-                                    "userId",
-                                    level::text AS level
-                                FROM "TopicMemberUsers"
-                                WHERE "deletedAt" IS NULL
-                            ) AS tmup ON (tmup."topicId" = t.id AND tmup."userId" = $1)
-                            LEFT JOIN (
-                                SELECT
-                                    tmg."topicId",
-                                    gm."userId",
-                                    MAX(tmg.level)::text AS level
-                                FROM "TopicMemberGroups" tmg
-                                    LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
-                                WHERE tmg."deletedAt" IS NULL
-                                AND gm."deletedAt" IS NULL
-                                GROUP BY "topicId", "userId"
-                            ) AS tmgp ON (tmgp."topicId" = t.id AND tmgp."userId" = $1)
-                            LEFT JOIN "Users" c ON (c.id = t."creatorId")
-                        WHERE
-                            t.title IS NOT NULL
-                            ${wherePartnerTopics}
-                            AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'
-                        UNION
-                        SELECT id FROM "Topics" WHERE "creatorId"=$1
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserGroups(uuid)
-                    RETURNS TABLE("groupId" uuid)
-                    AS $$
-                        SELECT
-                            g.id
-                        FROM "Groups" g
-                            JOIN "GroupMemberUsers" gm ON (gm."groupId" = g.id)
-                            JOIN "Users" c ON (c.id = g."creatorId")
-                            JOIN (
-                                SELECT "groupId", count("userId") AS "count"
-                                FROM "GroupMemberUsers"
-                                WHERE "deletedAt" IS NULL
-                                GROUP BY "groupId"
-                            ) AS mc ON (mc."groupId" = g.id)
-                            LEFT JOIN (
-                                SELECT
-                                    tmg."groupId",
-                                    count(tmg."topicId") AS "count"
-                                FROM "TopicMemberGroups" tmg
-                                WHERE tmg."deletedAt" IS NULL
-                                GROUP BY tmg."groupId"
-                            ) AS gtc ON (gtc."groupId" = g.id)
-                            LEFT JOIN (
-                                SELECT
-                                    tmg."groupId",
-                                    tmg."topicId",
-                                    t.title
-                                FROM "TopicMemberGroups" tmg
-                                    LEFT JOIN "Topics" t ON (t.id = tmg."topicId")
-                                WHERE tmg."deletedAt" IS NULL
-                                ORDER BY t."updatedAt" ASC
-                            ) AS gt ON (gt."groupId" = g.id)
-                        WHERE gm."userId" = $1
-                            ${wherePartnerGroups}
-                        GROUP BY g.id
-                        UNION
-                        SELECT id
-                        FROM "Groups" WHERE "creatorId"= $1
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getPublicTopicActivities()
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getPublicTopics() ut
-                            WHERE
-                            ARRAY[ut."topicId"::text] <@ (a."topicIds")
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getPublicGroupActivities()
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getPublicGroups() ug
-                            WHERE
-                            ARRAY[ug."groupId"::text] <@ (a."groupIds")
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserTopicActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getUserTopics($1) ut
-                            WHERE
-                            ARRAY[ut."topicId"::text] <@ (a."topicIds")
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION pg_temp.getUserGroupActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a,
-                            pg_temp.getUserGroups($1) ug
-                            WHERE
-                            ARRAY[ug."groupId"::text] <@ (a."groupIds")
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION  pg_temp.getUserActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a
-                            WHERE
-                            ARRAY[$1::text] <@ (a."userIds")
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-
-                CREATE OR REPLACE FUNCTION  pg_temp.getUserAsActorActivities(uuid)
-                    RETURNS TABLE ("id" uuid, data jsonb, "topicIds" text[], "groupIds" text[], "userIds" text[], "createdAt" timestamp with time zone, "updatedAt" timestamp with time zone, "deletedAt" timestamp with time zone)
-                    AS $$
-                        SELECT
-                            a.id,
-                            a.data,
-                            a."topicIds",
-                            a."groupIds",
-                            a."userIds",
-                            a."createdAt",
-                            a."updatedAt",
-                            a."deletedAt"
-                        FROM
-                            "Activities" a
-                            WHERE
-                                a."actorType" = 'User' AND a."actorId" = $1::text
-                    ; $$
-                LANGUAGE SQL IMMUTABLE;
-                `;
+            const ctes = visibility === 'public'
+                ? buildPublicScopeCtes(wherePartnerTopics, wherePartnerGroups)
+                : buildUserScopeCtes(wherePartnerTopics, wherePartnerGroups);
 
             let activity;
 
-            const selectSql = injectReplacements(`SELECT
-                ad.*
-            FROM
-                (
-                    SELECT a.* FROM
-                    (
-                    ${includeSql}
-                    ) a
-                    ${where}
-                    ORDER BY a."updatedAt" DESC
-                    LIMIT :limit OFFSET :offset
-                ) uac
-            JOIN pg_temp.getActivityData(uac.id, uac."topicIds", uac."groupIds", uac."userIds") ad ON ad."id" = uac.id
-                ORDER BY ad."updatedAt" DESC
-            ;`, db.dialect, {
-                limit: limit,
-                offset: offset
-            });
-
-            await db
-                .transaction(async function (t) {
-                    if (userId) {
-                        activity = Activity.build({
-                            data: {
-                                offset: offset,
-                                limit: limit
-                            }
-                        });
-                    }
-
-                    const results = await db
-                        .query(`${query} ${selectSql}`,
-                            {
-                                type: db.QueryTypes.SELECT,
-                                raw: true,
-                                nest: true,
-                                transaction: t
-                            }
-                        );
-
-                    if (userId) {
-                        await cosActivities
-                            .viewActivityFeedActivity(
-                                activity,
-                                {
-                                    type: 'User',
-                                    id: req.user.userId,
-                                    ip: req.ip
-                                },
-                                req.method + ' ' + req.path,
-                                t
-                            );
-                    }
-
-                    const finalResults = parseActivitiesResults(results);
-
-                    t.afterCommit(() => {
-                        return res.ok(finalResults);
-                    });
-                });
-        } catch (err) {
-            return next(err);
-        }
-    };
-
-
-
-
-
-    /**
-     * Read (List) public Group Activities
-     */
-
-    const groupActivitiesList = async function (req, res, next, visibility) {
-        try {
-            const limitMax = 50;
-            const limitDefault = 10;
-            const groupId = req.params.groupId;
-            let userId = null;
-            if (req.user && !visibility) {
-                userId = req.user.userId;
-            }
-            const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-            let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
-            let visibilityCondition = '';
-            if (visibility) {
-                visibilityCondition = 'g.visibility = :visibility AND';
-            }
-
-            if (limit > limitMax) limit = limitDefault;
-
             await db.transaction(async function (t) {
-                const activity = Activity.build({
-                    data: {
-                        offset: offset,
-                        limit: limit
-                    }
-                });
+                if (userId) {
+                    activity = Activity.build({
+                        data: {
+                            offset: offset,
+                            limit: limit
+                        }
+                    });
+                }
 
-                const selectSql = injectReplacements(`
+                const results = await db.query(
+                    `WITH
+                    ${ctes}
                     SELECT
-                        ad.*
-                    FROM
-                    (
-                        SELECT a.id, a."topicIds", a."groupIds", a."userIds"
-                        FROM
-                        "Activities" a
-                        JOIN "Groups" g ON g.id = :groupId
-                        WHERE
-                        ${visibilityCondition}
-                        ARRAY[:groupId] <@  a."groupIds"
-                        OR
-                        a.data@>'{"type": "View"}'
-                        AND
-                        a."actorType" = 'User'
-                        AND
-                        a."actorId" = :userId
-                        AND
-                        a.data#>>'{object, @type}' = 'Activity'
+                        uac.id,
+                        uac.data,
+                        uac."createdAt",
+                        uac."updatedAt",
+                        uac."deletedAt",
+                        uac."topicIds",
+                        dt.topics,
+                        dg.groups,
+                        du.users
+                    FROM (
+                        SELECT a.*
+                        FROM (
+                            ${includeSql}
+                        ) a
+                        ${where}
                         ORDER BY a."updatedAt" DESC
                         LIMIT :limit OFFSET :offset
-                    ) a
-                    JOIN pg_temp.getActivityData(a.id, a."topicIds", a."groupIds", a."userIds") ad ON ad.id = a.id
-                    ORDER BY ad."updatedAt" DESC
-                    ;`,
-                    db.dialect, {
-                    groupId: groupId,
-                    userId: userId,
-                    visibility: visibility,
-                    limit: limit,
-                    offset: offset
-                })
-                const results = await db
-                    .query(`${activitiesDataFunction} ${selectSql}`, {
+                    ) uac
+                    LEFT JOIN LATERAL (
+                        SELECT COALESCE(jsonb_agg(t.*), '[]'::jsonb) AS topics
+                        FROM "Topics" t
+                        WHERE ARRAY[t.id::text] <@ uac."topicIds"
+                    ) dt ON true
+                    LEFT JOIN LATERAL (
+                        SELECT COALESCE(jsonb_agg(g.*), '[]'::jsonb) AS groups
+                        FROM "Groups" g
+                        WHERE ARRAY[g.id::text] <@ uac."groupIds"
+                    ) dg ON true
+                    LEFT JOIN LATERAL (
+                        SELECT COALESCE(jsonb_agg(u.*), '[]'::jsonb) AS users
+                        FROM "Users" u
+                        WHERE ARRAY[u.id::text] <@ uac."userIds"
+                    ) du ON true
+                    ORDER BY uac."updatedAt" DESC;`,
+                    {
+                        replacements: {
+                            userId,
+                            sourcePartnerId,
+                            filters,
+                            limit,
+                            offset
+                        },
                         type: db.QueryTypes.SELECT,
-                        transaction: t,
+                        raw: true,
                         nest: true,
-                        raw: true
-                    });
+                        transaction: t
+                    }
+                );
 
-                if (userId && !visibility) {
-                    await cosActivities
-                        .viewActivityFeedActivity(
-                            activity,
-                            {
-                                type: 'User',
-                                id: req.user.userId,
-                                ip: req.ip
-                            },
-                            req.method + ' ' + req.path,
-                            t
-                        );
+                if (userId) {
+                    await cosActivities.viewActivityFeedActivity(
+                        activity,
+                        {
+                            type: 'User',
+                            id: req.user.userId,
+                            ip: req.ip
+                        },
+                        req.method + ' ' + req.path,
+                        t
+                    );
                 }
 
                 const finalResults = parseActivitiesResults(results);
@@ -1308,9 +783,103 @@ module.exports = function (app) {
         }
     };
 
+    const groupActivitiesList = async function (req, res, next, visibility) {
+        try {
+            const limitMax = 50;
+            const limitDefault = 10;
+            const groupId = req.params.groupId;
+            let userId = null;
+            if (req.user && !visibility) {
+                userId = req.user.userId;
+            }
+            const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
+            let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+            if (limit > limitMax || limit < 1) limit = limitDefault;
 
+            let visibilityCondition = '';
+            if (visibility) {
+                visibilityCondition = 'g.visibility = :visibility AND';
+            }
 
+            const viewConditionSql = userId ? `
+                OR (
+                    a.data @> '{"type": "View"}'
+                    AND a."actorType" = 'User'
+                    AND a."actorId" = :userId::text
+                    AND a.data#>>'{object, @type}' = 'Activity'
+                )
+            ` : '';
 
+            await db.transaction(async function (t) {
+                const activity = Activity.build({
+                    data: {
+                        offset: offset,
+                        limit: limit
+                    }
+                });
+
+                const results = await db.query(
+                    `SELECT
+                        a.id,
+                        a.data,
+                        a."createdAt",
+                        a."updatedAt",
+                        a."deletedAt",
+                        a."topicIds",
+                        dt.topics,
+                        dg.groups,
+                        du.users
+                    FROM (
+                        SELECT a.id, a.data, a."createdAt", a."updatedAt", a."deletedAt", a."topicIds", a."groupIds", a."userIds"
+                        FROM "Activities" a
+                        JOIN "Groups" g ON g.id = :groupId
+                        WHERE (
+                            (${visibilityCondition} ARRAY[:groupId] <@ a."groupIds")
+                            ${viewConditionSql}
+                        )
+                        ORDER BY a."updatedAt" DESC
+                        LIMIT :limit OFFSET :offset
+                    ) a
+                    ${ACTIVITY_DATA_LATERAL_JOINS}
+                    ORDER BY a."updatedAt" DESC;`,
+                    {
+                        replacements: {
+                            groupId,
+                            userId,
+                            visibility,
+                            limit,
+                            offset
+                        },
+                        type: db.QueryTypes.SELECT,
+                        transaction: t,
+                        nest: true,
+                        raw: true
+                    }
+                );
+
+                if (userId && !visibility) {
+                    await cosActivities.viewActivityFeedActivity(
+                        activity,
+                        {
+                            type: 'User',
+                            id: req.user.userId,
+                            ip: req.ip
+                        },
+                        req.method + ' ' + req.path,
+                        t
+                    );
+                }
+
+                const finalResults = parseActivitiesResults(results);
+
+                t.afterCommit(() => {
+                    return res.ok(finalResults);
+                });
+            });
+        } catch (err) {
+            return next(err);
+        }
+    };
 
     const groupUnreadActivitiesCount = async (req, res, next, visibility) => {
         const userId = req.user?.userId;
@@ -1324,80 +893,56 @@ module.exports = function (app) {
             return res.ok({ count: 0 });
         }
         try {
-
-            const query = injectReplacements(`
-                SELECT
-                        COUNT(uac.id) AS count
-                    FROM
-                        (
-                            SELECT
-                            a.*
-                            FROM
-                            (
-                                SELECT a.id, a."topicIds", a."groupIds", a."userIds", a."updatedAt", a."createdAt"
-                                FROM
-                                "Activities" a
-                                JOIN "Groups" g ON g.id = :groupId
-                                WHERE
-                                ${visibilityCondition}
-                                ARRAY[:groupId] <@  a."groupIds"
-                                OR
-                                a.data@>'{"type": "View"}'
-                                AND
-                                a."actorType" = 'User'
-                                AND
-                                a."actorId" = :userId
-                                AND
-                                a.data#>>'{object, @type}' = 'Activity'
-                                ORDER BY a."updatedAt" DESC
-                            ) a
-                            ORDER BY a."updatedAt" DESC
-                        ) uac
+            const results = await db.query(
+                `SELECT COUNT(uac.id) AS count
+                FROM (
+                    SELECT a.id, a."topicIds", a."groupIds", a."userIds", a."updatedAt", a."createdAt"
+                    FROM "Activities" a
+                    JOIN "Groups" g ON g.id = :groupId
+                    WHERE (
+                        (${visibilityCondition} ARRAY[:groupId] <@ a."groupIds")
+                        OR (
+                            a.data @> '{"type": "View"}'
+                            AND a."actorType" = 'User'
+                            AND a."actorId" = :userId::text
+                            AND a.data#>>'{object, @type}' = 'Activity'
+                        )
+                    )
+                    ORDER BY a."updatedAt" DESC
+                ) uac
                 JOIN (
-                    SELECT
-                        va.id,
-                        va."updatedAt"
+                    SELECT va.id, va."updatedAt"
                     FROM "Activities" va
-                    WHERE
-                        va."actorType" = 'User' AND va."actorId" = :userId::text
-                    AND va.data@>'{"type": "View"}'
-                    AND va.data#>>'{object, @type}' = 'Activity'
+                    WHERE va."actorType" = 'User'
+                        AND va."actorId" = :userId::text
+                        AND va.data @> '{"type": "View"}'
+                        AND va.data#>>'{object, @type}' = 'Activity'
                     UNION
-                    SELECT
-                        '00000000-0000-0000-0000-000000000000'::uuid AS id,
-                        DATE('2000-10-10') as "updatedAt"
-                    ORDER BY "updatedAt" DESC LIMIT 1
-                ) ua ON ua.id = ua.id
-                WHERE
-                    uac.id <> ua.id
-                    AND
-                    uac."createdAt" > ua."updatedAt"
-                OR
-                    uac.id <> ua.id
-                    AND
-                    uac."updatedAt" > ua."updatedAt"
-                ;`, db.dialect, { visibility, userId: userId, groupId: groupId });
-
-            const results = await db
-                .query(query,
-                    {
-                        type: db.QueryTypes.SELECT,
-                        raw: true,
-                        nest: true
-                    }
-                );
+                    SELECT '00000000-0000-0000-0000-000000000000'::uuid AS id, DATE('2000-10-10') AS "updatedAt"
+                    ORDER BY "updatedAt" DESC
+                    LIMIT 1
+                ) ua ON true
+                WHERE uac.id <> ua.id
+                    AND (uac."createdAt" > ua."updatedAt" OR uac."updatedAt" > ua."updatedAt");`,
+                {
+                    replacements: {
+                        visibility,
+                        userId,
+                        groupId
+                    },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
 
             return res.ok(results[0]);
-
         } catch (err) {
             return next(err);
         }
-    }
-
-
+    };
 
     return {
-        activitiesDataFunction,
         buildActivityFeedIncludeString,
         parseActivitiesResults,
         topicActivitiesList,

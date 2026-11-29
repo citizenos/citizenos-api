@@ -254,6 +254,59 @@ suite('Email', function () {
                     assert.property(result, 'html');
                 }
             });
+
+            test('Send Help Request - Uses config.email.supportTo, strips CRLF from replyTo, and ignores disallowed emailOptions overrides', async function () {
+                const emailClient = app.get('emailClient');
+                const originalSendString = emailClient.sendString;
+                let capturedOptions;
+                emailClient.sendString = async function (_body, options) {
+                    capturedOptions = options;
+                    return { to: options.to, html: '' };
+                };
+
+                try {
+                    await emailLib.sendHelpRequest({
+                        email: 'user@example.com\r\nBcc: evil@attacker.com',
+                        description: 'Need help',
+                        to: ['victim@attacker.com'],
+                        from: 'spoof@attacker.com',
+                        subject: 'Hijacked subject',
+                        images: [{ name: 'secret', file: '/etc/passwd' }],
+                        layout: '/etc/passwd'
+                    });
+                } finally {
+                    emailClient.sendString = originalSendString;
+                }
+
+                assert.deepEqual(capturedOptions.to, [config.email.supportTo || 'support@citizenos.com']);
+                assert.equal(capturedOptions.replyTo, 'user@example.comBcc: evil@attacker.com');
+                assert.equal(capturedOptions.subject, 'Help request');
+                assert.notEqual(capturedOptions.from, 'spoof@attacker.com');
+                assert.notEqual(capturedOptions.layout, '/etc/passwd');
+                assert.isFalse(capturedOptions.images.some(img => img.file === '/etc/passwd'));
+                assert.equal(capturedOptions.description, 'Need help');
+            });
+
+            test('Send Feedback - Uses config.email.feedbackTo', async function () {
+                const emailClient = app.get('emailClient');
+                const originalSendString = emailClient.sendString;
+                let capturedOptions;
+                emailClient.sendString = async function (_body, options) {
+                    capturedOptions = options;
+                    return { to: options.to, html: '' };
+                };
+
+                try {
+                    await emailLib.sendFeedback({ message: 'Great app', userId: 'u-1' });
+                } finally {
+                    emailClient.sendString = originalSendString;
+                }
+
+                assert.deepEqual(capturedOptions.to, [config.email.feedbackTo || 'support@citizenos.com']);
+                assert.equal(capturedOptions.subject, 'Feedback');
+                assert.equal(capturedOptions.message, 'Great app');
+                assert.equal(capturedOptions.userId, 'u-1');
+            });
         });
     });
 

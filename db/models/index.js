@@ -14,7 +14,8 @@ if (typeof config.logging === 'string') {
     config.logging = JSON.parse(config.logging); // Support JSON string from ENV
 }
 log4js.configure(config.logging.log4js);
-const logger = log4js.getLogger(process.env.NOTE_ENV);
+const util = require('../../libs/util');
+const logger = util.wrapLogger(log4js.getLogger(process.env.NOTE_ENV));
 
 const defaultLoggingFunction = function (query) {
     logger.debug('DB', query);

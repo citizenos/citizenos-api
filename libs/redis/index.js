@@ -4,12 +4,13 @@ const config = require("config");
 const { createClient } = require("redis");
 const log4js = require("log4js");
 const { getRedisClientConfig } = require("./clientConfig");
+const util = require("../util");
 
 /** Interval (ms) for PING to keep connection alive when idle (e.g. cloud Redis timeouts). */
 const PING_INTERVAL_MS = 30 * 1000;
 
 module.exports = function (app) {
-  const logger = log4js.getLogger(app.settings.env);
+  const logger = app.get("logger") || util.wrapLogger(log4js.getLogger(app.settings.env));
 
   const redisConf = getRedisClientConfig(config);
   const client = createClient(redisConf);
@@ -29,6 +30,10 @@ module.exports = function (app) {
     setResetPasswordToken,
     getResetPasswordToken,
     deleteResetPasswordToken,
+    setWebEidNonce,
+    consumeWebEidNonce,
+    setPasswordChangedAt,
+    getPasswordChangedAt,
   } = require("./cache")(client);
 
   const {
@@ -43,5 +48,9 @@ module.exports = function (app) {
     setResetPasswordToken,
     getResetPasswordToken,
     deleteResetPasswordToken,
+    setWebEidNonce,
+    consumeWebEidNonce,
+    setPasswordChangedAt,
+    getPasswordChangedAt,
   };
 };

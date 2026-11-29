@@ -219,7 +219,8 @@ module.exports = function (app) {
                             where: {
                                 voteId: vote.id
                             },
-                            force: true
+                            force: true,
+                            transaction: t
                         });
                     } catch (e) {
                         console.error('Vote Option delete fail', e);
@@ -235,11 +236,11 @@ module.exports = function (app) {
                         }
 
                         const reservedPrefix = VoteOption.RESERVED_PREFIX;
-                        uniqueValues.forEach(function (value) {
+                        for (const value of uniqueValues) {
                             if (value.substr(0, 2) === reservedPrefix) {
                                 return res.badRequest('Vote option not allowed due to usage of reserved prefix "' + reservedPrefix + '"', 4);
                             }
-                        });
+                        }
                     }
 
                     voteOptions.forEach((o) => {

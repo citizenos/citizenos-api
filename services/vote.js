@@ -12,8 +12,9 @@ module.exports = function (app) {
     const jwt = app.get('jwt');
     const cosJwt = app.get('cosJwt');
     const urlLib = app.get('urlLib');
+    const util = app.get('util');
 
-    const authUser = require('../routes/api/auth')(app);
+    const getAuthHelpers = () => app.get('authHelpers');
     const models = app.get('models');
     const db = models.sequelize;
     const Topic = models.Topic;
@@ -145,7 +146,7 @@ module.exports = function (app) {
                 if (userId) {
                     await _checkAuthenticatedUser(userId, personalInfo, t);
                 } else { // Un-authenticated User, find or create one.
-                    const user = (await authUser.getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req, t))[0];
+                    const user = (await getAuthHelpers().getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req, t))[0];
                     userId = user.id;
                 }
 
@@ -170,6 +171,7 @@ module.exports = function (app) {
                         signingTime: signingTime,
                         signingMethod,
                         userId: userId, // Required for un-authenticated signing.
+                        topicId: req.params.topicId,
                         voteId: voteId // saves one run of "handleTopicVotePreconditions" in the /sign
                     }
 
@@ -250,8 +252,8 @@ module.exports = function (app) {
                 case 'Not Found':
                     return res.notFound();
                 default:
-                    logger.error(error)
-                    return res.badRequest(error.message);
+                    logger.error('handleTopicVoteHard unhandled error', error);
+                    return res.badRequest('Bad Request');
             }
         }
     };
@@ -362,7 +364,7 @@ module.exports = function (app) {
     const handleHardVotingFinalization = async (req, userId, topicId, voteId, idSignFlowData, context, transaction) => {
         // Store vote options
         const voteOptions = idSignFlowData.voteOptions;
-        const optionGroupId = Math.random().toString(36).substring(2, 10);
+        const optionGroupId = util.randomString(8);
 
         let connectionUserId = idSignFlowData.personalInfo.pid;
         if (connectionUserId.indexOf('PNO') === -1) {
@@ -408,7 +410,7 @@ module.exports = function (app) {
         const signatureValue = req.body.signatureValue;
 
         if (!token) {
-            logger.warn('Missing requried parameter "token"', req.ip, req.path, req.headers);
+            logger.warn('Missing required parameter "token"', req.ip, req.path);
 
             return res.badRequest('Missing required parameter "token"');
         }
@@ -429,20 +431,28 @@ module.exports = function (app) {
 
                 return res.unauthorised('JWT token has expired');
             } else {
-                logger.warn('loginCheck - JWT error', req.method, req.path, req.headers, err);
+                logger.warn('loginCheck - JWT error', req.method, req.path, err.message);
 
                 return res.unauthorised('Invalid JWT token');
             }
         }
 
-        const userId = req.user ? req.user.userId : idSignFlowData.userId; // Auth has User in session, but un-authenticated in idSignFlowData
-
-        // POST /votes/:voteId checks that Vote belongs to Topic using "handleTopicVotePreconditions". It sets it in the sign flow data so we would not have to call "handleTopicVotePreconditions" again.
-        if (voteId !== idSignFlowData.voteId) {
-            logger.warn('Invalid token provider for vote.', voteId, idSignFlowData.voteId);
+        if (!idSignFlowData || voteId !== idSignFlowData.voteId || (idSignFlowData.topicId && topicId !== idSignFlowData.topicId)) {
+            logger.warn('Invalid token provider for vote.', voteId, idSignFlowData?.voteId, topicId, idSignFlowData?.topicId);
 
             return res.badRequest('Invalid token for the vote');
         }
+
+        if (req.user && idSignFlowData.userId && req.user.userId !== idSignFlowData.userId) {
+            return res.forbidden('Invalid token for user');
+        }
+
+        const tv = await TopicVote.findOne({ where: { topicId: topicId, voteId: voteId } });
+        if (!tv) {
+            return res.notFound();
+        }
+
+        const userId = req.user ? req.user.userId : idSignFlowData.userId; // Auth has User in session, but un-authenticated in idSignFlowData
 
         try {
             await db.transaction(async function (t) {
@@ -527,7 +537,7 @@ module.exports = function (app) {
         const timeoutMs = req.query.timeoutMs || 5000;
 
         if (!token) {
-            logger.warn('Missing requried parameter "token"', req.ip, req.path, req.headers);
+            logger.warn('Missing required parameter "token"', req.ip, req.path);
 
             return res.badRequest('Missing required parameter "token"');
         }
@@ -543,10 +553,25 @@ module.exports = function (app) {
 
                 return res.unauthorised('JWT token has expired');
             } else {
-                logger.warn('loginCheck - JWT error', req.method, req.path, req.headers, err);
+                logger.warn('loginCheck - JWT error', req.method, req.path, err.message);
 
                 return res.unauthorised('Invalid JWT token');
             }
+        }
+
+        if (!idSignFlowData || voteId !== idSignFlowData.voteId || (idSignFlowData.topicId && topicId !== idSignFlowData.topicId)) {
+            logger.warn('Invalid token provider for vote status.', voteId, idSignFlowData?.voteId, topicId, idSignFlowData?.topicId);
+
+            return res.badRequest('Invalid token for the vote');
+        }
+
+        if (req.user && idSignFlowData.userId && req.user.userId !== idSignFlowData.userId) {
+            return res.forbidden('Invalid token for user');
+        }
+
+        const tv = await TopicVote.findOne({ where: { topicId: topicId, voteId: voteId } });
+        if (!tv) {
+            return res.notFound();
         }
 
         const userId = req.user ? req.user.userId : idSignFlowData.userId;
@@ -712,7 +737,7 @@ module.exports = function (app) {
                     // Store vote options
                     await topicService().addUserAsMember(userId, topicId, t);
 
-                    const optionGroupId = Math.random().toString(36).substring(2, 10);
+                    const optionGroupId = util.randomString(8);
 
                     voteOptions.forEach((o) => {
                         o.voteId = voteId;

@@ -96,7 +96,13 @@ module.exports = function (app) {
                 }
             });
 
-            votes.forEach(async vote => {
+            for (const vote of votes) {
+                const [claimed] = await Vote.update(
+                    { reminderSent: moment() },
+                    { where: { id: vote.id, reminderSent: null } }
+                );
+                if (!claimed) continue;
+
                 const users = await getTopicMembers(vote.id);
                 const voteResult = await voteService.getVoteResults(vote.id);
                 vote.votersCount = 0;
@@ -105,12 +111,11 @@ module.exports = function (app) {
                 }
                 if (users && users.length) {
                     const topicVote = await TopicVote.findOne({ where: { voteId: vote.id } });
-                    emailLib.sendVoteReminder(users, vote, topicVote.topicId);
+                    if (topicVote) {
+                        emailLib.sendVoteReminder(users, vote, topicVote.topicId);
+                    }
                 }
-
-                vote.reminderSent = moment();
-                vote.save();
-            });
+            }
         } catch (err) {
             console.error('Cron error: ', err);
         }
@@ -118,10 +123,5 @@ module.exports = function (app) {
     cron.schedule('* * * * *', async () => {
         /* Send Vote reminder notifications*/
         sendVoteReminder();
-    });
-
-    app.get('/api/test', async (req, res) => {
-        sendVoteReminder();
-        res.ok();
     });
 };

@@ -18,6 +18,7 @@ module.exports = function (app) {
 
     const loginCheck = app.get('middleware.loginCheck');
     const asyncMiddleware = app.get('middleware.asyncMiddleware');
+    const rateLimiter = app.get('rateLimiter');
 
     const Group = models.Group;
     const GroupInviteUser = models.GroupInviteUser;
@@ -32,14 +33,21 @@ module.exports = function (app) {
      *
      * @see https://github.com/citizenos/citizenos-fe/issues/348
      */
-    app.post('/api/users/:userId/groups/:groupId/invites/users', loginCheck(), hasPermission(GroupMemberUser.LEVELS.admin, true, null), asyncMiddleware(async function (req, res) {
+    app.post('/api/users/:userId/groups/:groupId/invites/users', loginCheck(), hasPermission(GroupMemberUser.LEVELS.admin, false, null), rateLimiter(50), asyncMiddleware(async function (req, res) {
         //NOTE: userId can be actual UUID or e-mail - it is comfort for the API user, but confusing in the BE code.
         const groupId = req.params.groupId;
         const userId = req.user.userId;
+        const MAX_LENGTH = 50;
         let members = req.body;
 
         if (!Array.isArray(members)) {
             members = [members];
+        }
+        if (members.length > MAX_LENGTH) {
+            return res.badRequest('Maximum user limit reached');
+        }
+        if (!members.length) {
+            return res.badRequest('No invites were created. Possibly because no valid userId-s (uuidv4s or emails) were provided.', 1);
         }
         const inviteMessage = members[0].inviteMessage; // IF future holds personalized invite messages, every invite has its own message. Also, easiest solution without rewriting a lot of code.
         const validEmailMembers = [];
@@ -51,12 +59,18 @@ module.exports = function (app) {
                 id: groupId
             }
         });
+        if (!group) {
+            return res.notFound();
+        }
         const creator = await GroupMemberUser.findOne({
             where: {
                 groupId: groupId,
-                userId: req.user.id
+                userId: req.user.userId || req.user.id
             }
         });
+        if (!creator) {
+            return res.forbidden('Insufficient permissions');
+        }
         // userId can be actual UUID or e-mail, sort to relevant buckets
         _(members).forEach(function (m) {
             // Regular members can only invite members with read permissions
@@ -272,8 +286,11 @@ module.exports = function (app) {
      */
     app.get('/api/users/:userId/groups/:groupId/invites/users', loginCheck(), asyncMiddleware(async function (req, res) {
         const limitDefault = 10;
+        const limitMax = 100;
         const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         const search = req.query.search;
 
         let where = '';
@@ -621,7 +638,11 @@ module.exports = function (app) {
                 }
             );
 
-        if (invite && invite.userId !== userId) {
+        if (!invite) {
+            return res.notFound();
+        }
+
+        if (invite.userId !== userId) {
             return res.forbidden();
         }
         const invites = await GroupInviteUser
@@ -680,11 +701,12 @@ module.exports = function (app) {
                     userId: userId
                 }
             });
+        const isRequestedInviteValid = invite.deletedAt === null && (!invite.expiresAt || new Date(invite.expiresAt).getTime() > Date.now());
         if (memberUserExisting) {
             // User already a member, see if we need to update the level
-            if (finalInvites.length && levelsArray.indexOf(memberUserExisting.level) < levelsArray.indexOf(finalInvites[0].level)) {
+            if (isRequestedInviteValid && finalInvites.length && levelsArray.indexOf(memberUserExisting.level) < levelsArray.indexOf(finalInvites[0].level)) {
                 const memberUserUpdated = await memberUserExisting.update({
-                    level: invite.level
+                    level: finalInvites[0].level
                 });
                 return res.ok(memberUserUpdated);
             } else {
@@ -693,8 +715,10 @@ module.exports = function (app) {
             }
         }
 
-        if (!finalInvites.length) {
-            // Find out if the User is already a member of the Topic
+        if (!isRequestedInviteValid || !finalInvites.length) {
+            if (invite.deletedAt !== null) {
+                return res.notFound();
+            }
             if (invite.expiresAt < Date.now()) {
                 return res.gone(`The invite has expired. Invites are valid for ${GroupInviteUser.VALID_DAYS} days`, 2);
             }
@@ -706,16 +730,16 @@ module.exports = function (app) {
         // Group needed just for the activity
         const group = await Group.findOne({
             where: {
-                id: invite.groupId
+                id: finalInvite.groupId
             }
         });
 
         await db.transaction(async function (t) {
             const member = await GroupMemberUser.create(
                 {
-                    groupId: invite.groupId,
-                    userId: invite.userId,
-                    level: GroupMemberUser.LEVELS[invite.level]
+                    groupId: finalInvite.groupId,
+                    userId: finalInvite.userId,
+                    level: GroupMemberUser.LEVELS[finalInvite.level]
                 },
                 {
                     transaction: t
@@ -742,7 +766,7 @@ module.exports = function (app) {
                 },
                 {
                     type: 'User',
-                    id: invite.creatorId
+                    id: finalInvite.creatorId
                 },
                 group,
                 req.method + ' ' + req.path,

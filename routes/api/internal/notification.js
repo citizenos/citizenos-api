@@ -53,10 +53,10 @@ module.exports = function (app) {
     });
 
 
-    app.get('/api/newsletter', authApiKey, (req, res) => {
-        const newsletterName = req.query.letterName;
+    app.post('/api/newsletter', authApiKey, (req, res) => {
+        const newsletterName = (req.body && req.body.letterName) || req.query.letterName;
         emailLib.sendNewsletter(newsletterName);
 
         return res.ok();
-    })
+    });
 };

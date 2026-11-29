@@ -26,7 +26,7 @@
       "dialectOptions": {
         "ssl": {
           "require": true,
-          "rejectUnauthorized": false
+          "rejectUnauthorized": true
         }
       },
       "pool": {
@@ -44,7 +44,7 @@
     "privateKey": "TO BE OVERWRITTEN IN ENV SPECIFIC CONF",
     "publicKey": "TO BE OVERWRITTEN IN ENV SPECIFIC CONF",
     "algorithm": "RS256",
-    "secret": "sdfsdfsdfsdfdsfdsf",
+    "secret": "",
     "resave": false,
     "saveUninitialized": false,
     "cookie": {
@@ -52,19 +52,20 @@
       "httpOnly": true,
       "maxAge": 12096000,
       "domain": false,
-      "sameSite": "None"
+      "sameSite": "Lax"
     }
   },
   "api": {
+    "trustProxy": 1,
     "cors": {
       "paths": [
         "/api",
         "/static/fonts"
       ],
       "origin": [
-        "rahvaalgatus\\.ee(:[0-9]{2,4})?$",
-        "citizenos\\.com(:[0-9]{2,4})?$",
-        "lecielfoundation\\.com(:[0-9]{2,4})?$"
+        "^https://([a-z0-9-]+\\.)*rahvaalgatus\\.ee(:[0-9]{2,5})?$",
+        "^https://([a-z0-9-]+\\.)*citizenos\\.com(:[0-9]{2,5})?$",
+        "^https://([a-z0-9-]+\\.)*lecielfoundation\\.com(:[0-9]{2,5})?$"
       ],
       "methods": [
         "GET",
@@ -79,14 +80,14 @@
   },
   "passport": {
     "google": {
-      "clientId": "11623449066-fua92rmgai358bqb63hqcc4sm1j17lev.apps.googleusercontent.com",
-      "clientSecret": "7b5hFOkbU9I948EoiixQ9ezW",
+      "clientId": "",
+      "clientSecret": "",
       "url": "/api/auth/google",
       "callbackUrl": "/api/auth/google/callback"
     },
     "facebook": {
-      "clientId": "1673474289579933",
-      "clientSecret": "9ad10ff099bf11ad932163b9be81c595",
+      "clientId": "",
+      "clientSecret": "",
       "url": "/api/auth/facebook",
       "callbackUrl": "/api/auth/facebook/callback"
     }
@@ -100,6 +101,8 @@
       }
     },
     "from": "Citizen OS <no-reply@citizenos.com>",
+    "supportTo": "support@citizenos.com",
+    "feedbackTo": "support@citizenos.com",
     "linkToPrivacyPolicy": "https://app.citizenos.com/en/topics/7abdd244-d45b-40d3-997c-a6290d4e972c",
     "linkViewModerationGuidelines": "https://app.citizenos.com/en/topics/ac8b66a4-ca56-4d02-8406-5e19da73d7ce",
     "trap": false,
@@ -110,6 +113,7 @@
     }
   },
   "services": {
+    "trustClientCertHeader": false,
     "etherpad": {
       "host": "p.citizenos.com",
       "port": "443",
@@ -119,7 +123,6 @@
     "signature": {
       "certificates": {
         "tsl": [
-          "config/tsl/test-estonian-tsl.xml",
           "config/tsl/estonian-tsl.xml"
         ],
         "issuers": [
@@ -129,26 +132,9 @@
             "C": "US"
           },
           {
-            "C": "EE",
-            "O": "SK ID Solutions AS",
-            "CN": "tsp.demo.sk.ee"
-          },
-          {
             "C":	"EE",
             "O":	"SK ID Solutions AS",
             "CN":	"mid.sk.ee"
-          },
-          {
-            "C":	"EE",
-            "O":	"SK ID Solutions AS",
-            "OID": "NTREE-10747013",
-            "CN":	"TEST of SK ID Solutions EID-NQ 2021E"
-          },
-          {
-            "C":	"EE",
-            "O":	"SK ID Solutions AS",
-            "OID": "NTREE-10747013",
-            "CN":	"TEST of SK ID Solutions EID-Q 2024E"
           },
           {
             "C":	"EE",
@@ -161,12 +147,6 @@
             "O":	"SK ID Solutions AS",
             "OID": "NTREE-10747013",
             "CN":	"SK ID Solutions EID-NQ 2021E"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "OID": "NTREE-10747013",
-            "CN": "TEST of EID-SK 2015"
           },
           {
             "C": "EE",
@@ -204,7 +184,6 @@
             "C": "EE"
           },
           {
-
             "CN": "SK ID Solutions EID-Q 2021E",
             "OID": "NTREE-10747013",
             "O": "SK ID Solutions AS",
@@ -214,42 +193,6 @@
             "CN": "ESTEID-SK 2015",
             "OID": "NTREE-10747013",
             "O": "AS Sertifitseerimiskeskus",
-            "C": "EE"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "OID": "NTREE-10747013",
-            "CN": "TEST of EID-SK 2015"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "OID": "NTREE-10747013",
-            "CN": "TEST of EID-SK 2016"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "OID": "NTREE-10747013",
-            "CN": "TEST of ESTEID-SK 2015"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "OID": "NTREE-10747013",
-            "CN": "TEST of ESTEID-SK 2016"
-          },
-          {
-            "C": "EE",
-            "O": "AS Sertifitseerimiskeskus",
-            "CN": "TEST of EID-SK 2011",
-            "E": "pki@sk.ee"
-          },
-          {
-            "CN": "TEST of ESTEID2018",
-            "OID": "NTREE-10747013",
-            "O": "SK ID Solutions AS",
             "C": "EE"
           },
           {
@@ -273,17 +216,17 @@
           }
         ]
       },
-      "timemarkUrl": "http://demo.sk.ee/ocsp",
-      "timestampUrl": "http://demo.sk.ee/tsa"
+      "timemarkUrl": "https://ocsp.sk.ee",
+      "timestampUrl": "https://tsa.sk.ee"
     },
     "smartId": {
       "hostname": "smartid.citizenos.com:8001",
-      "authorizeToken": "m3EvIdswsiIpeOXqXb185fgoS9h0zpu5jrweZWLVGeVR5FoQpE",
+      "authorizeToken": "",
       "apiPath": "/v1"
     },
     "mobileId": {
       "hostname": "mobiilid.citizenos.com:8001",
-      "authorizeToken": "m3EvIdswsiIpeOXqXb185fgoS9h0zpu5jrweZWLVGeVR5FoQpE",
+      "authorizeToken": "",
       "apiPath": "/mid-api"
     },
     "twitter": {

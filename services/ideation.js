@@ -22,6 +22,52 @@ module.exports = function (app) {
     const Report = models.Report;
     const IdeaReport = models.IdeaReport;
 
+    const verifyTopicIdeation = async (topicId, ideationId, transaction = null) => {
+        return await Ideation.findOne({
+            where: { id: ideationId },
+            include: [{
+                model: Topic,
+                where: { id: topicId },
+                required: true
+            }],
+            transaction
+        });
+    };
+
+    const verifyIdeaInTopic = async (topicId, ideationId, ideaId, transaction = null) => {
+        return await Idea.findOne({
+            where: { id: ideaId },
+            include: [{
+                model: Ideation,
+                where: { id: ideationId },
+                required: true,
+                include: [{
+                    model: Topic,
+                    where: { id: topicId },
+                    required: true
+                }]
+            }],
+            transaction
+        });
+    };
+
+    const verifyFolderInTopic = async (topicId, ideationId, folderId, transaction = null) => {
+        return await Folder.findOne({
+            where: { id: folderId },
+            include: [{
+                model: Ideation,
+                where: { id: ideationId },
+                required: true,
+                include: [{
+                    model: Topic,
+                    where: { id: topicId },
+                    required: true
+                }]
+            }],
+            transaction
+        });
+    };
+
     /**
      * Get a single Ideation by ID with metadata
      */
@@ -123,6 +169,11 @@ module.exports = function (app) {
             keepSessionId = false
         } = filters;
 
+        const limitMax = 100;
+        const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 8, 1), limitMax);
+        const safeOffset = Math.max(parseInt(offset, 10) || 0, 0);
+        const sortOrder = (String(order || 'DESC').toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+
         let status = filterStatus || null;
         if (!userId) {
             status = 'published';
@@ -188,44 +239,50 @@ module.exports = function (app) {
         }
 
         const demoReplacements = {};
-        if (demographicsFilter) {
-            Object.keys(demographicsFilter).forEach((key) => {
-                where += ` AND "Idea"."demographics"->>:demoKey_${key} = :demoValue_${key} `;
-                demoReplacements[`demoKey_${key}`] = key;
-                demoReplacements[`demoValue_${key}`] = demographicsFilter[key];
+        if (demographicsFilter && typeof demographicsFilter === 'object' && !Array.isArray(demographicsFilter)) {
+            Object.keys(demographicsFilter).forEach((key, idx) => {
+                where += ` AND "Idea"."demographics"->>:demoKey_${idx} = :demoValue_${idx} `;
+                demoReplacements[`demoKey_${idx}`] = String(key);
+                demoReplacements[`demoValue_${idx}`] = String(demographicsFilter[key]);
             });
         }
 
-        let orderSql = ` "Idea"."createdAt" ${order} `;
+        let orderSql = ` "Idea"."createdAt" ${sortOrder} `;
         if (!showModerated || showModerated === "false") {
             where += ` AND "Idea"."deletedAt" IS NULL `;
         } else {
             where += ` AND "Idea"."deletedAt" IS NOT NULL `;
         }
         if (orderBy) {
-            const sortOrder = (order.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
             switch (orderBy) {
                 case 'recent':
-                    orderSql = ` "Idea"."createdAt" ${sortOrder}`
+                case 'createdAt':
+                    orderSql = ` "Idea"."createdAt" ${sortOrder} `;
+                    break;
+                case 'updatedAt':
+                    orderSql = ` "Idea"."updatedAt" ${sortOrder} `;
+                    break;
+                case 'statement':
+                    orderSql = ` "Idea"."statement" ${sortOrder} `;
                     break;
                 case 'rating':
                 case 'popularity':
                     if (enrich) {
-                        orderSql = ` (COALESCE(iv."up.count", 0) ${orderBy === 'rating' ? '-' : '+'} COALESCE(iv."down.count", 0)) ${sortOrder}, "Idea"."createdAt" ${sortOrder} `
+                        orderSql = ` (COALESCE(iv."up.count", 0) ${orderBy === 'rating' ? '-' : '+'} COALESCE(iv."down.count", 0)) ${sortOrder}, "Idea"."createdAt" ${sortOrder} `;
                     }
                     break;
                 case 'likes':
                     if (enrich) {
-                        orderSql = ` iv."up.count" ${sortOrder}`
+                        orderSql = ` iv."up.count" ${sortOrder} `;
                     }
                     break;
                 case 'replies':
                     if (enrich) {
-                        orderSql = ` "replies.count" ${sortOrder}`
+                        orderSql = ` "replies.count" ${sortOrder} `;
                     }
                     break;
                 default:
-                    orderSql = ` "Idea"."${orderBy}" ${sortOrder} `;
+                    orderSql = ` "Idea"."createdAt" ${sortOrder} `;
             }
         }
 
@@ -278,7 +335,6 @@ module.exports = function (app) {
                 "Idea"."sessionId" AS "sessionId",
                 author.id as "author.id",
                 author.name as "author.name",
-                author.email as "author.email",
                 author."imageUrl" as "author.imageUrl",
                 CASE
                     WHEN "Idea"."deletedById" IS NOT NULL THEN jsonb_build_object('id', "Idea"."deletedById", 'name', dbu.name )
@@ -308,8 +364,8 @@ module.exports = function (app) {
                 status,
                 favourite,
                 folderId,
-                limit,
-                offset,
+                limit: safeLimit,
+                offset: safeOffset,
                 ...demoReplacements
             },
             type: db.QueryTypes.SELECT,
@@ -338,7 +394,7 @@ module.exports = function (app) {
     /**
      * Get a single Idea with full details
      */
-    const getIdeaById = async (ideaId, ideationId, userId = null, folderId = null, transaction = null, enrich = false) => {
+    const getIdeaById = async (ideaId, ideationId, userId = null, folderId = null, transaction = null, enrich = false, includeSessionId = false) => {
         let joinSql = ``;
         let where = ` WHERE "Idea"."ideationId" = :ideationId AND "Idea".id = :ideaId`;
         let returncolumns = ``;
@@ -426,7 +482,6 @@ module.exports = function (app) {
                 "Idea"."sessionId" AS "sessionId",
                 author.id as "author.id",
                 author.name as "author.name",
-                author.email as "author.email",
                 author."imageUrl" as "author.imageUrl",
                 CASE
                     WHEN "Idea"."deletedById" IS NOT NULL THEN jsonb_build_object('id', "Idea"."deletedById", 'name', dbu.name )
@@ -464,9 +519,7 @@ module.exports = function (app) {
             if (idea.author && (!idea.author.id || (ideation && ideation.allowAnonymous && idea.status !== 'draft'))) {
                 delete idea.author;
             }
-            if (ideation && ideation.allowAnonymous && idea.status !== 'draft') {
-                // Keep sessionId for single read
-            } else {
+            if (!(includeSessionId && ideation && ideation.allowAnonymous && idea.status !== 'draft')) {
                 delete idea.sessionId;
             }
         }
@@ -663,7 +716,7 @@ module.exports = function (app) {
                 t
             );
 
-            return await getIdeaById(idea.id, ideationId, authorId, null, t, false);
+            return await getIdeaById(idea.id, ideationId, authorId, null, t, false, true);
         };
 
         if (transaction) return await work(transaction);
@@ -698,8 +751,13 @@ module.exports = function (app) {
             const ideation = idea.Ideation;
 
             // Authorization check
-            if ((!ideation.allowAnonymous && idea.authorId !== actorId) ||
-                (ideation.allowAnonymous && idea.status !== 'draft' && idea.sessionId !== sessToken)) {
+            if (idea.status === 'draft' || !ideation.allowAnonymous) {
+                if (idea.authorId !== actorId) {
+                    const err = new Error('Forbidden');
+                    err.status = 403;
+                    throw err;
+                }
+            } else if (!sessToken || idea.sessionId !== sessToken) {
                 const err = new Error('Forbidden');
                 err.status = 403;
                 throw err;
@@ -761,13 +819,13 @@ module.exports = function (app) {
                 err.status = 404;
                 throw err;
             }
-            if (!idea.authorId && idea.sessionId) {
-                if (idea.sessionId !== sessToken) {
+            if (idea.status === 'draft' || !idea.Ideation.allowAnonymous) {
+                if (idea.authorId !== actorId) {
                     const err = new Error('Forbidden');
                     err.status = 403;
                     throw err;
                 }
-            } else if (idea.authorId !== actorId) {
+            } else if (!sessToken || idea.sessionId !== sessToken) {
                 const err = new Error('Forbidden');
                 err.status = 403;
                 throw err;
@@ -839,6 +897,16 @@ module.exports = function (app) {
     const getFolderById = async (folderId, ideationId, topicId, options = {}) => {
         return await Folder.findOne({
             where: { id: folderId, ideationId },
+            include: [{
+                model: Ideation,
+                where: { id: ideationId },
+                required: true,
+                include: [{
+                    model: Topic,
+                    where: { id: topicId },
+                    required: true
+                }]
+            }],
             ...options
         });
     };
@@ -848,6 +916,9 @@ module.exports = function (app) {
      */
     const listFolders = async (ideationId, filters) => {
         const { limit = 8, offset = 0, ideaId } = filters;
+        const limitMax = 100;
+        const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 8, 1), limitMax);
+        const safeOffset = Math.max(parseInt(offset, 10) || 0, 0);
         
         let joinSql = ``;
         let where = ` WHERE f."ideationId" = :ideationId AND f."deletedAt" IS NULL `;
@@ -881,7 +952,7 @@ module.exports = function (app) {
             OFFSET :offset
             ;
         `, {
-            replacements: { ideationId, ideaId, limit, offset },
+            replacements: { ideationId, ideaId, limit: safeLimit, offset: safeOffset },
             type: db.QueryTypes.SELECT,
             raw: true,
             nest: true
@@ -901,6 +972,16 @@ module.exports = function (app) {
         const work = async (t) => {
             const folder = await Folder.findOne({
                 where: { id: folderId, ideationId },
+                include: [{
+                    model: Ideation,
+                    where: { id: ideationId },
+                    required: true,
+                    include: [{
+                        model: Topic,
+                        where: { id: topicId },
+                        required: true
+                    }]
+                }],
                 transaction: t
             });
 
@@ -943,6 +1024,16 @@ module.exports = function (app) {
         const work = async (t) => {
             const folder = await Folder.findOne({
                 where: { id: folderId, ideationId },
+                include: [{
+                    model: Ideation,
+                    where: { id: ideationId },
+                    required: true,
+                    include: [{
+                        model: Topic,
+                        where: { id: topicId },
+                        required: true
+                    }]
+                }],
                 transaction: t
             });
 
@@ -980,21 +1071,31 @@ module.exports = function (app) {
     const addIdeasToFolder = async (folderId, ideationId, topicId, ideaIds, actorId, activityContext, transaction = null) => {
         const activityLogService = app.get('activityLogService');
         const work = async (t) => {
-            const folder = await Folder.findByPk(folderId, { transaction: t });
+            const folder = await verifyFolderInTopic(topicId, ideationId, folderId, t);
             if (!folder) {
                 const err = new Error('Folder not found');
                 err.status = 404;
                 throw err;
             }
 
+            const validIdeas = await Idea.findAll({
+                where: { id: ideaIds, ideationId },
+                transaction: t
+            });
+            const validIdeaSet = new Set(validIdeas.map((i) => i.id));
+
             for (const ideaId of ideaIds) {
+                if (!validIdeaSet.has(ideaId)) {
+                    const err = new Error('Idea not found');
+                    err.status = 404;
+                    throw err;
+                }
                 const [folderIdea, created] = await FolderIdea.findOrCreate({
                     where: { folderId, ideaId },
                     transaction: t
                 });
 
                 if (created) {
-                    const idea = await Idea.findByPk(ideaId, { transaction: t });
                     await cosActivities.addActivity(
                         folderIdea,
                         { type: 'User', id: actorId, ip: activityContext?.ip },
@@ -1015,12 +1116,25 @@ module.exports = function (app) {
     /**
      * Delete Idea from Folder
      */
-    const deleteIdeaFromFolder = async (ideaId, folderId, topicId, actorId, activityContext, transaction = null) => {
+    const deleteIdeaFromFolder = async (ideaId, folderId, topicId, actorId, activityContext, transaction = null, ideationId = null) => {
         const activityLogService = app.get('activityLogService');
         const work = async (t) => {
             const idea = await Idea.findOne({
-                where: { id: ideaId },
-                include: [{ model: Folder, where: { id: folderId } }],
+                where: ideationId ? { id: ideaId, ideationId } : { id: ideaId },
+                include: [{
+                    model: Folder,
+                    where: ideationId ? { id: folderId, ideationId } : { id: folderId },
+                    include: [{
+                        model: Ideation,
+                        ...(ideationId ? { where: { id: ideationId } } : {}),
+                        required: true,
+                        include: [{
+                            model: Topic,
+                            where: { id: topicId },
+                            required: true
+                        }]
+                    }]
+                }],
                 transaction: t
             });
 
@@ -1084,7 +1198,17 @@ module.exports = function (app) {
     /**
      * Get Report by ID
      */
-    const getReportById = async (reportId, ideaId) => {
+    const getReportById = async (reportId, ideaId, ideationId = null, topicId = null) => {
+        let extraJoin = '';
+        let extraWhere = '';
+        if (ideationId) {
+            extraJoin += ' JOIN "Ideations" idn ON idn.id = i."ideationId" ';
+            extraWhere += ' AND idn.id = :ideationId ';
+        }
+        if (topicId) {
+            extraJoin += ' JOIN "TopicIdeations" ti ON ti."ideationId" = i."ideationId" ';
+            extraWhere += ' AND ti."topicId" = :topicId ';
+        }
         // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
         const results = await db.query(`
             SELECT
@@ -1098,11 +1222,13 @@ module.exports = function (app) {
             FROM "Reports" r
             LEFT JOIN "IdeaReports" ir ON (ir."reportId" = r.id)
             LEFT JOIN "Ideas" i ON (i.id = ir."ideaId")
+            ${extraJoin}
             WHERE r.id = :reportId
             AND i.id = :ideaId
+            ${extraWhere}
             AND r."deletedAt" IS NULL
             ;`, {
-            replacements: { ideaId, reportId },
+            replacements: { ideaId, reportId, ideationId, topicId },
             type: db.QueryTypes.SELECT,
             raw: true,
             nest: true
@@ -1156,7 +1282,7 @@ module.exports = function (app) {
     const createIdeaVote = async (ideationId, ideaId, topicId, value, actorId, activityContext, transaction = null) => {
         const activityLogService = app.get('activityLogService');
         const work = async (t) => {
-            const idea = await Idea.findByPk(ideaId, { transaction: t });
+            const idea = await verifyIdeaInTopic(topicId, ideationId, ideaId, t);
             if (!idea) {
                 const err = new Error('Idea not found');
                 err.status = 404;
@@ -1264,9 +1390,15 @@ module.exports = function (app) {
     /**
      * Moderate Idea Report
      */
-    const moderateIdeaReport = async (reportId, ideaId, topicId, data, moderatorId, activityContext, transaction = null) => {
+    const moderateIdeaReport = async (reportId, ideaId, topicId, data, moderatorId, activityContext, transaction = null, ideationId = null) => {
         const activityLogService = app.get('activityLogService');
         const work = async (t) => {
+            const hierarchyJoin = ideationId
+                ? 'JOIN "Ideations" idn ON idn.id = i."ideationId" JOIN "TopicIdeations" ti ON ti."ideationId" = idn.id'
+                : 'JOIN "TopicIdeations" ti ON ti."ideationId" = i."ideationId"';
+            const hierarchyWhere = ideationId
+                ? 'AND idn.id = :ideationId AND ti."topicId" = :topicId'
+                : 'AND ti."topicId" = :topicId';
             // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
             const results = await db.query(`
                 SELECT
@@ -1277,11 +1409,13 @@ module.exports = function (app) {
                 FROM "IdeaReports" ir
                 LEFT JOIN "Reports" r ON (r.id = ir."reportId")
                 LEFT JOIN "Ideas" i ON (i.id = ir."ideaId")
+                ${hierarchyJoin}
                 WHERE ir."ideaId" = :ideaId AND ir."reportId" = :reportId
+                ${hierarchyWhere}
                 AND i."deletedAt" IS NULL
                 AND r."deletedAt" IS NULL
             ;`, {
-                replacements: { ideaId, reportId },
+                replacements: { ideaId, reportId, topicId, ideationId },
                 type: db.QueryTypes.SELECT,
                 raw: true,
                 nest: true,
@@ -1377,6 +1511,9 @@ module.exports = function (app) {
     };
 
     return {
+        verifyTopicIdeation,
+        verifyIdeaInTopic,
+        verifyFolderInTopic,
         getById,
         getParticipants,
         listIdeas,

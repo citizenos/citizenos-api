@@ -12,7 +12,7 @@ module.exports = function (app) {
     const logger = app.get('logger');
 
     app.get('/api/stats', async function (req, res, next) {
-        logger.info(`REQIP: ${req.ip}`, JSON.stringify(req.headers, null, 2));
+        logger.info(`REQIP: ${req.ip}`);
 
         try {
             const [results] = await db

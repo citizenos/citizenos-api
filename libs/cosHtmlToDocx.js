@@ -15,7 +15,12 @@ const https = require('https');
 const path = require('path');
 const sizeOf = require('image-size');
 const mime = require('mime-types');
+const config = require('config');
+const ssrf = require('./ssrf');
 const { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun, ImageRun, ExternalHyperlink, LevelFormat } = docx;
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 5000;
 
 const _addStyles = function (params) {
     params.styles = {
@@ -165,47 +170,92 @@ const validateFilename = (name) => {
 }
 const getImageFile = async function (url, dirpath) {
     const fileDirPath = getFilesPath(dirpath);
+    const resolvedDir = path.resolve(fileDirPath);
+
+    await fsExtra.ensureDir(resolvedDir, { mode: '0760' });
+
+    const rawFilename = getFileNameFromPath(url);
+    const filename = rawFilename ? path.basename(rawFilename) : '';
+    if (!filename || !validateFilename(filename)) {
+        return false;
+    }
+
+    const resolvedFile = path.resolve(resolvedDir, filename);
+    if (!resolvedFile.startsWith(resolvedDir + path.sep)) {
+        return false;
+    }
+
+    if (url.indexOf('data:') === 0) {
+        const parts = url.split(';base64,');
+        if (parts.length !== 2) {
+            return false;
+        }
+        const imageData = parts.pop();
+        const estimatedBytes = Math.floor((imageData.length * 3) / 4);
+        if (estimatedBytes > MAX_IMAGE_BYTES) {
+            throw new Error('Embedded image exceeds maximum allowed size');
+        }
+        await fsExtra.writeFile(resolvedFile, imageData, { encoding: 'base64' });
+        return resolvedFile;
+    }
+
+    await ssrf.validateOutboundUrl(url, config, { requireAllowlist: true });
 
     return new Promise(function (resolve, reject) {
-        return fsExtra.ensureDir(fileDirPath, { mode: '0760' }, function () {
-            const filename = getFileNameFromPath(url);
-            const filepath = path.join(fileDirPath, filename);
-            try {
-                if (validateFilename(filename)) {
-                    if (url.indexOf('data') === 0) {
-                        const imageData = url.split(';base64,').pop();
-                        fs.writeFile(filepath, imageData, { encoding: 'base64' }, function (err) {
-                            if (err) {
-                                console.log(err);
-                                fs.unlink(filepath, function () {
-                                    return reject(err);
-                                });
-                            }
+        let settled = false;
+        const cleanupAndReject = (err) => {
+            if (settled) return;
+            settled = true;
+            fs.unlink(resolvedFile, () => reject(err));
+        };
 
-                            return resolve(filepath);
-                        });
-                    } else {
-                        const file = fs.createWriteStream(filepath);
-                        https.get(url, function (response) {
-                            response.pipe(file);
-                            file.on('finish', function () {
-                                file.close();
-
-                                return resolve(filepath);
-                            });
-                        }).on('error', function (err) { // Handle errors
-                            console.log(err);
-                            fs.unlink(filepath, function () {
-                                return reject(err);
-                            });
-                        });
-                    }
-                } else return resolve(false);
-            } catch (err) {
-                console.log(err)
-                return reject(err);
+        const req = https.get(url, { timeout: IMAGE_FETCH_TIMEOUT_MS }, function (response) {
+            if (response.statusCode !== 200) {
+                response.resume();
+                return cleanupAndReject(new Error(`Unexpected HTTP status ${response.statusCode} while fetching image`));
             }
+
+            const contentType = String(response.headers['content-type'] || '').toLowerCase();
+            if (!contentType.startsWith('image/')) {
+                response.resume();
+                return cleanupAndReject(new Error('Remote resource is not an image'));
+            }
+
+            const contentLength = Number(response.headers['content-length']);
+            if (!Number.isNaN(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+                response.resume();
+                return cleanupAndReject(new Error('Remote image exceeds maximum allowed size'));
+            }
+
+            let receivedBytes = 0;
+            const file = fs.createWriteStream(resolvedFile);
+
+            response.on('data', (chunk) => {
+                receivedBytes += chunk.length;
+                if (receivedBytes > MAX_IMAGE_BYTES) {
+                    response.destroy();
+                    file.destroy();
+                    cleanupAndReject(new Error('Remote image stream exceeded maximum allowed size'));
+                }
+            });
+
+            file.on('error', cleanupAndReject);
+            response.on('error', cleanupAndReject);
+
+            file.on('finish', function () {
+                if (settled) return;
+                settled = true;
+                file.close(() => resolve(resolvedFile));
+            });
+
+            response.pipe(file);
         });
+
+        req.on('timeout', () => {
+            req.destroy(new Error('Image fetch timed out'));
+        });
+
+        req.on('error', cleanupAndReject);
     });
 };
 

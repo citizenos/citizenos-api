@@ -45,9 +45,12 @@
         "/api",
         "/static/fonts"
       ],
-      "origin": [
-        ".*"
-      ],
+    "origin": [
+      "^https?://([a-z0-9-]+\\.)*citizenos\\.com(:[0-9]{2,5})?$",
+      "^https?://([a-z0-9-]+\\.)*citizenospartner\\.ee(:[0-9]{2,5})?$",
+      "^https?://localhost(:[0-9]{2,5})?$",
+      "^https?://127\\.0\\.0\\.1(:[0-9]{2,5})?$"
+    ],
       "methods": [
         "GET",
         "PUT",
@@ -59,6 +62,10 @@
     "key": "superSecretAPIkeySentInXApiKeyHeader"
   },
   "passport": {
+    "google": {
+      "clientId": "test-google-client-id",
+      "clientSecret": "test-google-client-secret"
+    },
     "facebook": {
       "clientId": "1544548859139144",
       "clientSecret": "49bfb08036492833c126ab89c82eb02a"
@@ -70,6 +77,7 @@
     }
   },
   "services": {
+    "trustClientCertHeader": true,
     "etherpad": {
       "host": "dev.p.citizenos.com",
       "port": "9001",
@@ -82,6 +90,61 @@
         "tsl": [
           "config/tsl/test-estonian-tsl.xml",
           "config/tsl/estonian-tsl.xml"
+        ],
+        "issuers": [
+          {
+            "C": "EE",
+            "O": "SK ID Solutions AS",
+            "CN": "tsp.demo.sk.ee"
+          },
+          {
+            "C": "EE",
+            "O": "SK ID Solutions AS",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of SK ID Solutions EID-NQ 2021E"
+          },
+          {
+            "C": "EE",
+            "O": "SK ID Solutions AS",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of SK ID Solutions EID-Q 2024E"
+          },
+          {
+            "C": "EE",
+            "O": "AS Sertifitseerimiskeskus",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of EID-SK 2015"
+          },
+          {
+            "C": "EE",
+            "O": "AS Sertifitseerimiskeskus",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of EID-SK 2016"
+          },
+          {
+            "C": "EE",
+            "O": "AS Sertifitseerimiskeskus",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of ESTEID-SK 2015"
+          },
+          {
+            "C": "EE",
+            "O": "AS Sertifitseerimiskeskus",
+            "OID": "NTREE-10747013",
+            "CN": "TEST of ESTEID-SK 2016"
+          },
+          {
+            "C": "EE",
+            "O": "AS Sertifitseerimiskeskus",
+            "CN": "TEST of EID-SK 2011",
+            "E": "pki@sk.ee"
+          },
+          {
+            "CN": "TEST of ESTEID2018",
+            "OID": "NTREE-10747013",
+            "O": "SK ID Solutions AS",
+            "C": "EE"
+          }
         ]
       },
       "timemarkUrl": "http://demo.sk.ee/ocsp",
@@ -91,26 +154,7 @@
       "hostname": "sid.demo.sk.ee",
       "apiPath": "/smart-id-rp/v1",
       "relyingPartyUUID": "00000000-0000-0000-0000-000000000000",
-      "replyingPartyName": "DEMO",
-      "issuers": [
-        {
-          "C": "EE",
-          "O": "AS Sertifitseerimiskeskus",
-          "OID": "NTREE-10747013",
-          "CN": "TEST of EID-SK 2015"
-        },
-        {
-          "C": "EE",
-          "O": "AS Sertifitseerimiskeskus",
-          "OID": "NTREE-10747013",
-          "CN": "TEST of EID-SK 2016"
-        },
-        {
-          "CN": "TEST of ESTEID2018",
-          "OID": "NTREE-10747013",
-          "O": "SK ID Solutions AS",
-          "C":"EE"
-        }]
+      "replyingPartyName": "DEMO"
     },
     "mobileId": {
       "hostname": "tsp.demo.sk.ee",

@@ -19,6 +19,7 @@ module.exports = function (app) {
     const urlLib = app.get('urlLib');
     const topicService = app.get('topicService');
     const groupService = app.get('groupService');
+    const voteService = app.get('voteService');
     const { hasGroupPermission: hasPermission, _groupPermission: _hasPermission } = app.get('permissionsService');
     const authTokenRestrictedUse = app.get('middleware.authTokenRestrictedUse');
 
@@ -48,7 +49,7 @@ module.exports = function (app) {
         });
     }));
 
-    app.post('/api/users/:userId/groups/:groupId/upload', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
+    app.post('/api/users/:userId/groups/:groupId/upload', loginCheck(['partner']), hasPermission(GroupMemberUser.LEVELS.admin, null, null), asyncMiddleware(async function (req, res) {
         const groupId = req.params.groupId;
         let group = await Group.findOne({
             where: {
@@ -109,16 +110,42 @@ module.exports = function (app) {
     app.put('/api/users/:userId/groups/:groupId', loginCheck(['partner']), hasPermission(GroupMemberUser.LEVELS.admin, null, null), asyncMiddleware(async function (req, res) {
         const groupId = req.params.groupId;
         const group = await Group.findOne({ where: { id: groupId } });
+        if (!group) {
+            return res.notFound();
+        }
+
+        if (typeof req.body.imageUrl === 'string' && req.body.imageUrl.length) {
+            let incomingUrl;
+            try {
+                incomingUrl = new URL(req.body.imageUrl);
+            } catch {
+                return res.badRequest('Invalid imageUrl');
+            }
+            const apiHostname = (new URL(config.url.api)).hostname;
+            const s3Host = config.storage?.type?.toLowerCase() === 's3'
+                ? `${config.storage.bucket}.s3.${config.storage.region}.amazonaws.com`
+                : null;
+            if ((incomingUrl.hostname === apiHostname || (s3Host && incomingUrl.hostname === s3Host)) &&
+                incomingUrl.pathname.indexOf(`/groups/${groupId}/`) === -1) {
+                return res.forbidden('Invalid imageUrl ownership');
+            }
+        }
 
         if (req.body.imageUrl == null && group.imageUrl) {
-            const currentImageURL = new URL(group.imageUrl);
-            //FIXME: No delete from DB?
-            if (config.storage?.type.toLowerCase() === 's3' && currentImageURL.href.indexOf(`https://${config.storage.bucket}.s3.${config.storage.region}.amazonaws.com/groups/${req.user.id}`) === 0) {
-                await cosUpload.delete(currentImageURL.pathname);
-            } else if (config.storage?.type.toLowerCase() === 'local' && currentImageURL.hostname === (new URL(config.url.api)).hostname) {
-                const appDir = __dirname.replace('/routes/api/group', '/public/uploads/groups');
-                const baseFolder = config.storage.baseFolder || appDir;
-                fs.unlinkSync(`${baseFolder}/${path.parse(currentImageURL.pathname).base}`);
+            try {
+                const currentImageURL = new URL(group.imageUrl);
+                if (config.storage?.type?.toLowerCase() === 's3' && currentImageURL.href.indexOf(`https://${config.storage.bucket}.s3.${config.storage.region}.amazonaws.com/groups/${groupId}/`) === 0) {
+                    await cosUpload.delete(currentImageURL.pathname);
+                } else if (config.storage?.type?.toLowerCase() === 'local' && currentImageURL.hostname === (new URL(config.url.api)).hostname) {
+                    const appDir = path.resolve(__dirname, '../../../public/uploads/groups');
+                    const baseFolder = path.resolve(config.storage.baseFolder || appDir);
+                    const filePath = path.resolve(baseFolder, path.basename(currentImageURL.pathname));
+                    if (filePath.startsWith(baseFolder + path.sep) && currentImageURL.pathname.indexOf(`/groups/${groupId}/`) > -1 && fs.existsSync(filePath)) {
+                        fs.unlinkSync(filePath);
+                    }
+                }
+            } catch (err) {
+                logger.warn('Failed to delete group image', err.message);
             }
         }
 
@@ -476,17 +503,25 @@ module.exports = function (app) {
      */
 
     const _getGroupMemberTopics = async (req, res, visibility) => {
-        //const group = await Group.findOne({ where: { id: req.params.groupId } });
         const limitDefault = 8;
+        const limitMax = 100;
         const groupId = req.params.groupId;
         const group = await Group.findOne({
             where: {
                 id: groupId
             }
         });
-        const offset = parseInt(req.query.offset, 8) ? parseInt(req.query.offset, 8) : 0;
+        if (!group) {
+            return res.notFound();
+        }
+        if (!req.user && group.visibility !== Group.VISIBILITY.public) {
+            return res.notFound();
+        }
+        const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
         let search = req.query.search;
-        let limit = parseInt(req.query.limit, 8) ? parseInt(req.query.limit, 8) : limitDefault;
+        let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+        if (limit > limitMax) limit = limitMax;
+        if (limit < 1) limit = limitDefault;
         let where = '';
         let join = '';
         let returncolumns = '';
@@ -587,7 +622,7 @@ module.exports = function (app) {
                 , tv."type" as "vote.type"
                 `;
                 groupBy += `tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."maxChoices", tv."minChoices", tv."type", `;
-                voteResults = topicService.getAllVotesResults();
+                voteResults = voteService.getAllVotesResults();
             } else {
                 returncolumns += `, tv."voteId"`;
             }
@@ -998,8 +1033,6 @@ module.exports = function (app) {
                     g.contact,
                     ga."updatedAt" AS "latestActivity",
                     g.visibility,
-                    gj.token as "join.token",
-                    gj.level as "join.level",
                     ${memberLevel}
                     c.id as "creator.id",
                     c.name as "creator.name",
@@ -1028,7 +1061,6 @@ module.exports = function (app) {
                     WHERE array_length(a."groupIds", 1) > 0
                     GROUP BY a."groupIds", ag.count ORDER BY a."groupIds"
                 ) ga ON g.id::text = ANY(ga."groupIds")
-                LEFT JOIN "GroupJoins" gj ON gj."groupId" = g.id
                 JOIN (
                     SELECT "groupId", count("userId") AS "count"
                     FROM "GroupMemberUsers"
@@ -1177,6 +1209,8 @@ module.exports = function (app) {
                             return res.ok();
                         });
                     });
+            } else {
+                return res.ok();
             }
         } catch (err) {
             return next(err);
@@ -1325,7 +1359,8 @@ module.exports = function (app) {
             const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
             const request = await Request.findOne({
                 where: {
-                    id: req.params.requestId
+                    id: req.params.requestId,
+                    groupId: groupId
                 },
                 include: [
                     {
@@ -1336,9 +1371,15 @@ module.exports = function (app) {
                 ]
             });
 
+            if (!request) {
+                return res.notFound();
+            }
+
             if (request.creatorId === req.user.id || isGroupAdmin) {
                 return res.ok(request.toJSON());
             }
+
+            return res.forbidden('Insufficient permissions');
         } catch (err) {
             next(err);
         }
@@ -1352,15 +1393,22 @@ module.exports = function (app) {
             const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
             const request = await Request.findOne({
                 where: {
-                    id: req.params.requestId
+                    id: req.params.requestId,
+                    groupId: groupId
                 }
             });
 
+            if (!request) {
+                return res.notFound();
+            }
+
             if (request.creatorId === req.user.id || isGroupAdmin) {
                 request.level = level;
-                await request.update();
+                await request.save();
                 return res.ok(request);
             }
+
+            return res.forbidden('Insufficient permissions');
         } catch (err) {
             next(err);
         }
@@ -1373,14 +1421,21 @@ module.exports = function (app) {
             const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
             const request = await Request.findOne({
                 where: {
-                    id: req.params.requestId
+                    id: req.params.requestId,
+                    groupId: groupId
                 }
             });
+
+            if (!request) {
+                return res.notFound();
+            }
 
             if (request.creatorId === req.user.id || isGroupAdmin) {
                 await request.destroy();
                 return res.ok();
             }
+
+            return res.forbidden('Insufficient permissions');
         } catch (err) {
             next(err);
         }
@@ -1395,10 +1450,12 @@ module.exports = function (app) {
             userId = req.user.id;
         }
         const requestId = req.params.requestId;
+        const groupId = req.params.groupId;
         await db.transaction(async (t) => {
             const request = await Request.findOne({
                 where: {
-                    id: requestId
+                    id: requestId,
+                    groupId: groupId
                 },
                 transaction: t
             });
@@ -1463,9 +1520,13 @@ module.exports = function (app) {
         try {
             const request = await Request.findOne({
                 where: {
-                    id: req.params.requestId
+                    id: req.params.requestId,
+                    groupId: req.params.groupId
                 }
             });
+            if (!request) {
+                return res.notFound();
+            }
             await _acceptTopicToGroupRequest(req, res, urlLib.getFe('/groups/:groupId/requests/topics/:requestId/accept', { groupId: request.groupId, requestId: request.id }));
         } catch (err) {
             next(err);
@@ -1474,9 +1535,8 @@ module.exports = function (app) {
 
     app.post('/api/users/:userId/groups/:groupId/requests/topics/:requestId/accept', loginCheck(['partner']), hasPermission(GroupMemberUser.LEVELS.admin, null, null), async (req, res, next) => {
         try {
-            _acceptTopicToGroupRequest(req, res)
+            await _acceptTopicToGroupRequest(req, res);
         } catch (err) {
-            console.log(err);
             return next(err);
         }
     });
@@ -1491,10 +1551,12 @@ module.exports = function (app) {
             userId = req.user.id;
         }
         const requestId = req.params.requestId;
+        const groupId = req.params.groupId;
         await db.transaction(async (t) => {
             const request = await Request.findOne({
                 where: {
-                    id: requestId
+                    id: requestId,
+                    groupId: groupId
                 },
                 transaction: t
             });
@@ -1554,9 +1616,13 @@ module.exports = function (app) {
         try {
             const request = await Request.findOne({
                 where: {
-                    id: req.params.requestId
+                    id: req.params.requestId,
+                    groupId: req.params.groupId
                 }
             });
+            if (!request) {
+                return res.notFound();
+            }
 
             await _rejectTopicToGroupRequest(req, res, urlLib.getFe('/groups/:groupId/requests/topics/:requestId/reject', { groupId: request.groupId, requestId: request.id }));
         } catch (err) {
@@ -1568,7 +1634,6 @@ module.exports = function (app) {
         try {
             await _rejectTopicToGroupRequest(req, res);
         } catch (err) {
-            console.log(err);
             return next(err);
         }
     });

@@ -7,6 +7,7 @@
 module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
+    const Op = db.Sequelize.Op;
     const authApiKey = app.get('middleware.authApiKey');
     const cosEtherpad = app.get('cosEtherpad');
 
@@ -63,8 +64,10 @@ module.exports = function (app) {
                     );
                 if (results && results[0]) {
                     const permissions = results[0];
-                    // If it's a public topic, allow anyone to read.
-                    if ((permissions.level === TopicMemberUser.LEVELS.none && permissions.isPublic) || permissions.status !== Topic.STATUSES.inProgress && permissions.status !== Topic.STATUSES.draft && permissions.status !== Topic.STATUSES.ideation) {
+                    // If it's a public non-draft topic, allow anyone to read.
+                    if (permissions.level === TopicMemberUser.LEVELS.none && permissions.isPublic && permissions.status !== Topic.STATUSES.draft) {
+                        permissions.level = TopicMemberUser.LEVELS.read;
+                    } else if (permissions.level !== TopicMemberUser.LEVELS.none && ![Topic.STATUSES.inProgress, Topic.STATUSES.draft, Topic.STATUSES.ideation].includes(permissions.status)) {
                         permissions.level = TopicMemberUser.LEVELS.read;
                     }
 
@@ -81,7 +84,10 @@ module.exports = function (app) {
                     .count({
                         where: {
                             id: req.params.topicId,
-                            visibility: Topic.VISIBILITY.public
+                            visibility: Topic.VISIBILITY.public,
+                            status: {
+                                [Op.ne]: Topic.STATUSES.draft
+                            }
                         }
                     });
                 let level = TopicMemberUser.LEVELS.none;

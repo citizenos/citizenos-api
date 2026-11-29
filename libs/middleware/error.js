@@ -26,7 +26,9 @@ function cosErrorHandler (err, req, res, _next) {
     );
 
     let status = err.status || 500;
-    let message = err.message || 'Internal Server Error';
+    const env = req.app?.get ? req.app.get('env') : process.env.NODE_ENV;
+    const isProduction = env === 'production';
+    let message = (status >= 500 && isProduction) ? 'Internal Server Error' : (err.message || 'Internal Server Error');
 
     if (req.accepts('json')) {
         // If the request Content-Type is JSON...
