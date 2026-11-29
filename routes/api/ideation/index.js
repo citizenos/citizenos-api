@@ -78,7 +78,13 @@ module.exports = function (app) {
      * Routes for Ideation and Participants
      */
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/participants', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
-        return _readIdeationParticipants(req, res, next);
+        try {
+            const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) return res.notFound();
+            return _readIdeationParticipants(req, res, next);
+        } catch (err) {
+            next(err);
+        }
     });
 
     app.get('/api/topics/:topicId/ideations/:ideationId/participants', async (req, res, next) => {
@@ -96,7 +102,13 @@ module.exports = function (app) {
     });
 
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
-        return _readIdeation(req, res, next);
+        try {
+            const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) return res.notFound();
+            return _readIdeation(req, res, next);
+        } catch (err) {
+            next(err);
+        }
     });
 
     app.get('/api/topics/:topicId/ideations/:ideationId', async (req, res, next) => {
@@ -119,6 +131,8 @@ module.exports = function (app) {
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideationId = req.params.ideationId;
+            const topicIdeation = await ideationService.verifyTopicIdeation(req.params.topicId, ideationId);
+            if (!topicIdeation) return res.notFound();
             const connectionManager = db.connectionManager;
             const connection = await connectionManager.getConnection();
 

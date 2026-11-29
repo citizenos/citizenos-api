@@ -15,6 +15,8 @@ module.exports = function (app) {
      */
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/votes', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
         try {
+            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
+            if (!idea) return res.notFound();
             const results = await ideationService.listIdeaVotes(req.params.ideaId);
             return res.ok({ rows: results, count: results.length });
         } catch (err) {
@@ -26,7 +28,10 @@ module.exports = function (app) {
         try {
             const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
             if (!topic) return res.notFound();
-            
+
+            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
+            if (!idea) return res.notFound();
+
             const results = await ideationService.listIdeaVotes(req.params.ideaId);
             return res.ok({ rows: results, count: results.length });
         } catch (err) {

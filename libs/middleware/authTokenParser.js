@@ -19,6 +19,8 @@ module.exports = function (req, res, next) {
     const jwt = app.get('jwt');
 
     const TokenRevocation = app.get('models').TokenRevocation;
+    const User = app.get('models').User;
+    const redisCache = app.get('redisCache') || app.get('redis');
     let token;
 
     // App itself uses cookie which contains the JWT
@@ -46,29 +48,64 @@ module.exports = function (req, res, next) {
 
                     return res.unauthorised('JWT token has expired');
                 } else {
-                    logger.warn('loginCheck - JWT error', req.method, req.path, req.headers, err);
+                    logger.warn('loginCheck - JWT error', req.method, req.path, err.message);
 
                     return res.unauthorised('Invalid JWT token');
                 }
-            } else if (tokenData.tokenId) {
-                const revoked = await TokenRevocation.findOne({
-                    where: {
-                        tokenId: tokenData.tokenId
-                    }
-                });
-
-                if (revoked) {
-                    res.clearCookie(config.session.name, {
-                        path: config.session.cookie.path,
-                        domain: config.session.cookie.domain
-                    });
-                } else {
-                    req.user = tokenData;
-                    req.user.id = tokenData.userId;
-                }
             }
 
-            return next();
+            try {
+                if (tokenData.tokenId) {
+                    const revoked = await TokenRevocation.findOne({
+                        where: {
+                            tokenId: tokenData.tokenId
+                        }
+                    });
+
+                    if (revoked) {
+                        res.clearCookie(config.session.name, {
+                            path: config.session.cookie.path,
+                            domain: config.session.cookie.domain
+                        });
+                        return next();
+                    }
+                } else if (tokenData.aud) {
+                    // Restricted-use JWTs (aud = "METHOD /api/...") are verified downstream by authTokenRestrictedUse
+                    return next();
+                } else {
+                    logger.warn('loginCheck - JWT without tokenId rejected', req.method, req.path);
+                    return res.unauthorised('Invalid JWT token');
+                }
+
+                const tokenUserId = tokenData.userId || tokenData.id;
+                if (tokenUserId) {
+                    let passwordChangedAtMs = redisCache?.getPasswordChangedAt ? await redisCache.getPasswordChangedAt(tokenUserId) : null;
+                    if (!passwordChangedAtMs && User && User.findByPk) {
+                        const dbUser = await User.findByPk(tokenUserId, { attributes: ['id', 'passwordChangedAt'] });
+                        if (dbUser && dbUser.passwordChangedAt) {
+                            passwordChangedAtMs = new Date(dbUser.passwordChangedAt).getTime();
+                            if (redisCache?.setPasswordChangedAt) {
+                                await redisCache.setPasswordChangedAt(tokenUserId, passwordChangedAtMs);
+                            }
+                        }
+                    }
+
+                    const tokenIssuedAtMs = tokenData.issuedAtMs || (tokenData.iat ? tokenData.iat * 1000 : 0);
+                    if (passwordChangedAtMs && tokenIssuedAtMs < passwordChangedAtMs) {
+                        res.clearCookie(config.session.name, {
+                            path: config.session.cookie.path,
+                            domain: config.session.cookie.domain
+                        });
+                        return next();
+                    }
+                }
+
+                req.user = tokenData;
+                req.user.id = tokenUserId;
+                return next();
+            } catch (verifyErr) {
+                return next(verifyErr);
+            }
         });
     } else {
         return next();

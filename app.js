@@ -29,7 +29,7 @@ const Bdoc = require('./libs/bdoc');
 const cosHtmlToDocx = require('./libs/cosHtmlToDocx');
 const superagent = require('superagent');
 const striptags = require('striptags');
-const device = require('express-device');
+const helmet = require('helmet');
 const SevenZip = require('node-7z');
 const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('./swagger.json');
@@ -40,29 +40,49 @@ const SlowDown = require('express-slow-down');
 const rateLimit = require('express-rate-limit')
 
 const app = express();
+app.set('trust proxy', config.api?.trustProxy ?? 1);
+app.use(helmet({
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: false
+}));
 app.set('redis', require('./libs/redis')(app));
+app.set('redisCache', app.get('redis'));
 
 const { getRateLimitStore, getSpeedLimitStore } = app.get('redis');
 
 const rateLimiter = function (allowedRequests, blockTime, skipSuccess) {
-    if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
-        return function (req, res, next) {
-            return next();
-        }
-    }
-
-    return rateLimit({
+    const limiter = rateLimit({
         store: getRateLimitStore(),
         windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
         max: allowedRequests || 100,
         skipSuccessfulRequests: skipSuccess || false,
         statusCode: 429,
-        requestWasSuccessful: function () {
+        requestWasSuccessful: function (req, res) {
+            return res.statusCode < 400;
         },
-        handler: function () {
+        handler: function (req, res) {
+            if (logger) {
+                logger.warn('express-rate-limit', 'RATE LIMIT HIT!', `${req.method} ${req.path}`, req.ip);
+            }
+            if (typeof res.tooManyRequests === 'function') {
+                return res.tooManyRequests('Too many requests');
+            }
+            return res.status(429).json({
+                status: {
+                    code: 42900,
+                    message: 'Too many requests'
+                }
+            });
         },
         message: 'Too many requests'
     });
+
+    return function (req, res, next) {
+        if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
+            return next();
+        }
+        return limiter(req, res, next);
+    };
 };
 
 const speedLimiter = function (allowedRequests, skipSuccess, blockTime, delay) {
@@ -83,14 +103,11 @@ const speedLimiter = function (allowedRequests, skipSuccess, blockTime, delay) {
     })
 };
 
-// Express settings
-// TODO: Would be nice if conf had express.settings.* and all from there would be set
-if (app.get('env') === 'production' || app.get('env') === 'test') {
-    app.set('trust proxy', true); // http://expressjs.com/guide/behind-proxies.html
-}
 app.set('rateLimiter', rateLimiter);
 app.set('speedLimiter', speedLimiter);
-app.use('/documentation', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+if (['development', 'test'].includes(app.get('env')) || config.api?.enableSwagger === true) {
+    app.use('/documentation', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+}
 const prerender = require('prerender-node');
 prerender.set('prerenderServiceUrl', config.services.prerender.serviceUrl).set('prerenderToken', config.services.prerender.apiKey);
 app.use(prerender);
@@ -111,9 +128,6 @@ app.set('FILE_ROOT', FILE_ROOT);
 app.set('TEMPLATE_ROOT', TEMPLATE_ROOT);
 app.set('EMAIL_TEMPLATE_ROOT', EMAIL_TEMPLATE_ROOT);
 app.set('EMAIL_TEMPLATE_ROOT_LOCAL', EMAIL_TEMPLATE_ROOT_LOCAL);
-
-//Set app view engine
-app.use(device.capture());
 
 // Init "services"
 if (typeof config.logging === 'string') {
@@ -229,6 +243,8 @@ app.set('util', require('./libs/util'));
 app.set('cosEtherpad', require('./libs/cosEtherpad')(app));
 app.set('cosJwt', require('./libs/cosJwt')(app));
 app.set('cosUpload', require('./libs/cosUpload')(app));
+app.set('ssrf', require('./libs/ssrf'));
+app.set('webEid', require('./libs/webEid')(app));
 
 //Config smartId
 if (config.services?.smartId) {
@@ -300,26 +316,29 @@ app.use(require('./libs/middleware/response'));
 // Load public and private key to config. Keys are used for signing JWT tokens
 const sessionPrivateKey = config.session.privateKey;
 if (!sessionPrivateKey || sessionPrivateKey.indexOf('PRIVATE KEY') < 0) {
-    throw new Error('Invalid configuration! Invalid value for "session.privateKey". Was: "' + sessionPrivateKey + '"');
+    throw new Error('Invalid configuration! Invalid value for "session.privateKey".');
 }
 
 const sessionPublicKey = config.session.publicKey;
 if (!sessionPublicKey || sessionPublicKey.indexOf('PUBLIC KEY') < 0) {
-    throw new Error('Invalid configuration! Invalid value for "session.publicKey". Was: "' + sessionPublicKey + '"');
+    throw new Error('Invalid configuration! Invalid value for "session.publicKey".');
 }
 
 const cookieSecret = config.session.secret;
 if (!cookieSecret) {
-    throw new Error('Invalid configuration! Invalid value for "session.secret". Was: "' + cookieSecret + '". See https://github.com/expressjs/session#secret');
+    throw new Error('Invalid configuration! Missing required value for "session.secret". See https://github.com/expressjs/session#secret');
 }
 
 const cosApiKey = config.api.key;
 if (!cosApiKey) {
-    throw new Error('Invalid configuration! Invalid value for "api.key". Was: "' + cosApiKey + '". Must be something unique. This value is used for authenticating to webhooks ("/routes/api/internal") and originally used by Etherpad');
+    throw new Error('Invalid configuration! Missing required value for "api.key". Must be something unique.');
 }
 //const sessionConfig = JSON.parse(JSON.stringify(config.session));
 const sessionConfig = Object.assign({}, config.session);
 sessionConfig.name = 'sessionID';
+if (app.get('env') === 'production' && !sessionConfig.store) {
+    logger.warn('express-session is using MemoryStore in production; configure rateLimit.storageType="redis" to use RedisStore.');
+}
 app.use(session(sessionConfig));
 // Cache control for API requests, fixes IE not re-validating eTags - https://trello.com/c/t45AGz4y/372-bug-mobiil-id-login-and-signing-does-not-work-on-ie11-due-to-caching-issues
 app.use(/^\/api\/.*/, function (req, res, next) {

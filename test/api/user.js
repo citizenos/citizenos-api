@@ -223,7 +223,8 @@ if (_isMainTestFile) suite('User', function () {
 
             assert.property(u, 'id');
             assert.equal(u.email, email.toLowerCase());
-            assert.equal(u.password, cryptoLib.getHash(passwordNew, 'sha256'));
+            assert.isTrue(await cryptoLib.verifyPassword(passwordNew, u.password));
+            assert.isTrue(cryptoLib.isScryptHash(u.password));
             assert.equal(u.name, nameNew);
         });
 
@@ -256,7 +257,8 @@ if (_isMainTestFile) suite('User', function () {
 
             assert.property(u, 'id');
             assert.equal(u.email, emailNew.toLowerCase());
-            assert.equal(u.password, cryptoLib.getHash(passwordNew, 'sha256'));
+            assert.isTrue(await cryptoLib.verifyPassword(passwordNew, u.password));
+            assert.isTrue(cryptoLib.isScryptHash(u.password));
             assert.equal(u.name, nameNew);
         });
 
@@ -269,7 +271,7 @@ if (_isMainTestFile) suite('User', function () {
             const u = await User.findOne({
                 where: { id: user.id }
             });
-            assert.equal(u.password, cryptoLib.getHash(password, 'sha256'));
+            assert.isTrue(await cryptoLib.verifyPassword(password, u.password));
         });
 
         test('Success - name can be "null", the name will be generated from e-mail', async function () {
@@ -645,7 +647,7 @@ if (_isMainTestFile) suite('User', function () {
             let user;
 
             setup(async function () {
-                user = await userLib.createUser(agent); // Creates connection with e-mail
+                user = await userLib.createUserAndLogin(agent); // Creates connection with e-mail and logs in
             });
 
             test('Success - 20000 - 1 connection - emails only', async function () {
@@ -716,43 +718,20 @@ if (_isMainTestFile) suite('User', function () {
                 assert.deepEqual(res.body, bodyExpected);
             });
 
-            test('Fail - 40400 - not found by valid UUID', async function () {
-                const res = await _userConnectionsList(agent, uuid.v4(), 404);
-
-                const bodyExpected = {
-                    status: {
-                        code: 40400,
-                        message: 'Not Found'
-                    }
-                };
-
-                assert.deepEqual(res.body, bodyExpected);
+            test('Fail - 40100 - unauthenticated request rejected', async function () {
+                await _userConnectionsList(request.agent(app), user.id, 401);
             });
 
-            test('Fail - 40400 - not found by valid e-mail', async function () {
-                const res = await _userConnectionsList(agent, 'citizenos_test_get_user_connections_404@test.com', 404);
-
-                const bodyExpected = {
-                    status: {
-                        code: 40400,
-                        message: 'Not Found'
-                    }
-                };
-
-                assert.deepEqual(res.body, bodyExpected);
+            test('Fail - 40300 - cannot read another user by UUID', async function () {
+                await _userConnectionsList(agent, uuid.v4(), 403);
             });
 
-            test('Fail - 40001 - invalid userId', async function () {
-                const res = await _userConnectionsList(agent, '123', 400);
+            test('Fail - 40300 - cannot read another user by e-mail', async function () {
+                await _userConnectionsList(agent, 'citizenos_test_get_user_connections_404@test.com', 403);
+            });
 
-                const bodyExpected = {
-                    status: {
-                        code: 40001,
-                        message: 'Invalid userId'
-                    }
-                };
-
-                assert.deepEqual(res.body, bodyExpected);
+            test('Fail - 40300 - invalid/non-matching userId', async function () {
+                await _userConnectionsList(agent, '123', 403);
             });
         });
     });

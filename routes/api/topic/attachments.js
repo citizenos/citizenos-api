@@ -343,6 +343,10 @@ module.exports = function (app) {
             delete attachment.dataValues.Topics;
 
             if (attachment.source === Attachment.SOURCES.upload && req.query.download) {
+                const allowed = await cosUpload.isAllowedDownloadUrl(attachment.link);
+                if (!allowed) {
+                    return res.badRequest('Invalid attachment download URL');
+                }
                 const fileUrl = new URL(attachment.link);
                 let filename = attachment.name;
 

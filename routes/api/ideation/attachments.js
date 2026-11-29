@@ -281,6 +281,8 @@ module.exports = function (app) {
             }
             delete attachment.dataValues.Ideas;
             if (attachment.source === Attachment.SOURCES.upload && req.query.download) {
+                const allowed = await cosUpload.isAllowedDownloadUrl(attachment.link);
+                if (!allowed) return res.badRequest('Invalid attachment download URL');
                 const fileUrl = new URL(attachment.link);
                 let filename = attachment.name;
                 if (!filename.includes('.') || path.extname(filename) !== `.${attachment.type}`) filename += '.' + attachment.type;

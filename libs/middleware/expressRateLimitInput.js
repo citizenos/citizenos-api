@@ -43,12 +43,6 @@ function ExpressRateLimitInput(app) {
      * @see https://lodash.com/docs/4.17.15#get
      */
     return function expressRateLimitInput(properties, windowMs, max) {
-        if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
-            return function (req, res, next) {
-                return next();
-            };
-        }
-
         assert(properties && Array.isArray(properties), `Parameter "properties" is required and must be an array of dot notation strings of properties. Value: ${properties}`);
         assert(windowMs && Number.isInteger(windowMs), `Parameter "windowMs" is required and must be an integer determining the window size in milliseconds. Value: ${windowMs}`);
         assert(max && Number.isInteger(max), `Parameter "max" and must be an integer determining the maximum number of events in given window. Value: ${max}`);
@@ -75,18 +69,22 @@ function ExpressRateLimitInput(app) {
         }
 
         return function (req, res, next) {
-            let propsAndValues = [];
-            properties.forEach(prop => {
+            if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
+                return next();
+            }
+            const propsAndValues = [];
+            for (const prop of properties) {
                 const propValue = _.get(req, prop);
                 // NOTE: We assume that ANY property in the "properties" array is REQUIRED. If the value does not exist, we consider it as a bad request!
                 if (!propValue) {
                     logger.error('expressRateLimitInput', `No value for property "${prop}" found in Express request object (req)!`);
                     return res.status(400).end();
                 }
-                propsAndValues.push(`${prop}=${propValue}`);
-            });
+                const normalizedValue = typeof propValue === 'string' ? propValue.toLowerCase() : propValue;
+                propsAndValues.push(`${prop}=${normalizedValue}`);
+            }
 
-            let key = `expressRateLimitInput_${req.method}_${req.route.path}__${propsAndValues.join('+')}`;
+            const key = `expressRateLimitInput_${req.method}_${req.route.path}__${propsAndValues.join('+')}`;
 
             rateLimiter
                 .consume(key, 1)

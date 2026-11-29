@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const nodeUtil = require('util');
 
 /**
@@ -34,14 +35,81 @@ const emailToMaskedEmail = function (email) {
 };
 
 const EMAIL_REGEX = /\b[a-zA-Z0-9_.+-]+(?:@|%40)[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b/gi;
+const BEARER_REGEX = /\bBearer\s+[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.?[A-Za-z0-9\-_=]*/gi;
+const JWT_REGEX = /\beyJ[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\b/g;
+
+const SENSITIVE_KEY_NAMES = new Set([
+    'cookie',
+    'set-cookie',
+    'authorization',
+    'x-api-key',
+    'password',
+    'newpassword',
+    'currentpassword',
+    'token',
+    'accesstoken',
+    'access_token',
+    'refreshtoken',
+    'refresh_token',
+    'id_token',
+    'secret',
+    'clientsecret',
+    'client_secret',
+    'signaturevalue',
+    'x-ssl-client-cert',
+    'apikey',
+    'authorizetoken'
+]);
 
 const maskEmailMatch = function (match) {
     const normalized = match.replace(/%40/i, '@');
     return emailToMaskedEmail(normalized) || match;
 };
 
+const maskStringValue = function (str) {
+    return str
+        .replace(EMAIL_REGEX, maskEmailMatch)
+        .replace(BEARER_REGEX, 'Bearer [REDACTED]')
+        .replace(JWT_REGEX, '[REDACTED_JWT]');
+};
+
+const sanitizeObjectForLog = function (value, seen) {
+    if (value === null || value === undefined) {
+        return value;
+    }
+    if (typeof value === 'string') {
+        return maskStringValue(value);
+    }
+    if (typeof value !== 'object' || value instanceof Date || value instanceof RegExp || Buffer.isBuffer(value)) {
+        return value;
+    }
+    if (seen.has(value)) {
+        const err = new Error('Circular');
+        err.isCircular = true;
+        throw err;
+    }
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+        const arr = value.map((item) => sanitizeObjectForLog(item, seen));
+        seen.delete(value);
+        return arr;
+    }
+
+    const out = {};
+    for (const key of Object.keys(value)) {
+        if (SENSITIVE_KEY_NAMES.has(String(key).toLowerCase())) {
+            out[key] = '[REDACTED]';
+        } else {
+            out[key] = sanitizeObjectForLog(value[key], seen);
+        }
+    }
+    seen.delete(value);
+    return out;
+};
+
 /**
- * Mask any email addresses in log data (strings, errors, or objects)
+ * Mask any email addresses and sensitive secrets/headers in log data (strings, errors, or objects)
  *
  * @param {*} data
  * @param {WeakSet} [seen]
@@ -49,7 +117,7 @@ const maskEmailMatch = function (match) {
  */
 const maskLogData = function (data, seen = new WeakSet()) {
     if (typeof data === 'string') {
-        return data.replace(EMAIL_REGEX, maskEmailMatch);
+        return maskStringValue(data);
     }
     if (data instanceof Error) {
         if (seen.has(data)) {
@@ -59,28 +127,25 @@ const maskLogData = function (data, seen = new WeakSet()) {
         const cloned = Object.create(Object.getPrototypeOf(data));
         cloned.name = data.name;
         if (typeof data.message === 'string') {
-            cloned.message = data.message.replace(EMAIL_REGEX, maskEmailMatch);
+            cloned.message = maskStringValue(data.message);
         }
         if (typeof data.stack === 'string') {
-            cloned.stack = data.stack.replace(EMAIL_REGEX, maskEmailMatch);
+            cloned.stack = maskStringValue(data.stack);
         }
         Object.keys(data).forEach(key => {
-            cloned[key] = maskLogData(data[key], seen);
+            if (SENSITIVE_KEY_NAMES.has(String(key).toLowerCase())) {
+                cloned[key] = '[REDACTED]';
+            } else {
+                cloned[key] = maskLogData(data[key], seen);
+            }
         });
         return cloned;
     }
     if (typeof data === 'object' && data !== null && !(data instanceof Date) && !(data instanceof RegExp) && !Buffer.isBuffer(data)) {
         try {
-            const str = JSON.stringify(data);
-            if (typeof str === 'string') {
-                const masked = str.replace(EMAIL_REGEX, maskEmailMatch);
-                if (masked !== str) {
-                    return JSON.parse(masked);
-                }
-            }
-            return data;
+            return sanitizeObjectForLog(data, seen);
         } catch {
-            return nodeUtil.inspect(data, { depth: 4 }).replace(EMAIL_REGEX, maskEmailMatch);
+            return maskStringValue(nodeUtil.inspect(data, { depth: 4 }));
         }
     }
     return data;
@@ -132,7 +197,7 @@ const randomString = function (length) {
     length = length ? length : 8;
 
     for (let i = 0; i < length; i++) {
-        charArr.push(possible.charAt(Math.floor(Math.random() * possible.length))); // Not using string+= as it becomes inefficient for long strings.
+        charArr.push(possible.charAt(crypto.randomInt(0, possible.length)));
     }
 
     return charArr.join('');

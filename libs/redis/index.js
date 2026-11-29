@@ -30,6 +30,10 @@ module.exports = function (app) {
     setResetPasswordToken,
     getResetPasswordToken,
     deleteResetPasswordToken,
+    setWebEidNonce,
+    consumeWebEidNonce,
+    setPasswordChangedAt,
+    getPasswordChangedAt,
   } = require("./cache")(client);
 
   const {
@@ -44,5 +48,9 @@ module.exports = function (app) {
     setResetPasswordToken,
     getResetPasswordToken,
     deleteResetPasswordToken,
+    setWebEidNonce,
+    consumeWebEidNonce,
+    setPasswordChangedAt,
+    getPasswordChangedAt,
   };
 };

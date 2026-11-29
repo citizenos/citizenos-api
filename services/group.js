@@ -48,7 +48,6 @@ module.exports = function (app) {
                  g."createdAt",
                  g."updatedAt",
                  c.id as "creator.id",
-                 c.email as "creator.email",
                  c.name as "creator.name",
                  c."createdAt" as "creator.createdAt",
                  ${userLevelSql}
@@ -140,7 +139,10 @@ module.exports = function (app) {
                     ELSE false
                  END as "favourite",
                  c.id as "creator.id",
-                 c.email as "creator.email",
+                 CASE
+                    WHEN gmu.level = 'admin' THEN c.email
+                 ELSE NULL
+                 END as "creator.email",
                  c.name as "creator.name",
                  c."createdAt" as "creator.createdAt",
                  CASE
@@ -210,6 +212,7 @@ module.exports = function (app) {
         );
 
         if (!group) return null;
+        if (group.creator && group.creator.email === null) delete group.creator.email;
         if (group.join && !group.join.token) delete group.join;
         return group;
     };
@@ -298,7 +301,7 @@ module.exports = function (app) {
                 g."createdAt", g."updatedAt", g.rules, g.country, g.language, g.contact,
                 CASE WHEN gf."groupId" = g.id THEN true ELSE false END as "favourite",
                 g.visibility,
-                c.id as "creator.id", c.email as "creator.email", c.name as "creator.name",
+                c.id as "creator.id", CASE WHEN gmu.level = 'admin' THEN c.email ELSE NULL END as "creator.email", c.name as "creator.name",
                 CASE WHEN gmu.level = 'admin' THEN gj.token ELSE NULL END as "join.token",
                 gj.level as "join.level",
                 gmu.level as "permission.level",
@@ -405,6 +408,7 @@ module.exports = function (app) {
         });
 
         results.rows.forEach(function (row) {
+            if (row.creator && row.creator.email === null) delete row.creator.email;
             if (!row.members.topics.latest.id) delete row.members.topics.latest;
             if (!include || include.indexOf('member.user') < 0) delete row.members.users.rows;
             if (!include || include.indexOf('member.topic') < 0) delete row.members.topics.rows;
@@ -475,7 +479,7 @@ module.exports = function (app) {
      * Soft-delete a group and log the activity.
      */
     const remove = async function (group, actorId, actorIp, t) {
-        await GroupMemberUser.destroy({ where: { groupId: group.id } }, { transaction: t });
+        await GroupMemberUser.destroy({ where: { groupId: group.id }, transaction: t });
         await group.destroy({ transaction: t });
         await cosActivities.deleteActivity(
             group,

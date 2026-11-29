@@ -44,6 +44,18 @@ module.exports = function (app) {
      */
     const _readIdeationIdeas = async (req, res, next) => {
         const userId = req.user?.userId || req.user?.id;
+        let demographicsFilter = null;
+        if (req.query.demographics) {
+            try {
+                const parsed = JSON.parse(req.query.demographics);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    return res.badRequest('Invalid demographics filter');
+                }
+                demographicsFilter = parsed;
+            } catch {
+                return res.badRequest('Invalid demographics filter');
+            }
+        }
         const filters = {
             search: req.query.search,
             limit: req.query.limit,
@@ -54,7 +66,7 @@ module.exports = function (app) {
             favourite: req.query.favourite,
             folderId: req.query.folderId,
             showModerated: req.query.showModerated,
-            demographicsFilter: req.query.demographics ? JSON.parse(req.query.demographics) : null,
+            demographicsFilter,
             status: req.query.status,
             enrich: !req.params.userId // If user is NOT provided in URL, it's the main public list
         };
@@ -70,7 +82,13 @@ module.exports = function (app) {
     }
 
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
-        return _readIdeationIdeas(req, res, next);
+        try {
+            const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) return res.notFound();
+            return _readIdeationIdeas(req, res, next);
+        } catch (err) {
+            next(err);
+        }
     });
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas', async (req, res, next) => {
@@ -102,7 +120,13 @@ module.exports = function (app) {
     }
 
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
-        return _readIdeationIdea(req, res, next);
+        try {
+            const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) return res.notFound();
+            return _readIdeationIdea(req, res, next);
+        } catch (err) {
+            next(err);
+        }
     });
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId', async (req, res, next) => {
@@ -163,8 +187,10 @@ module.exports = function (app) {
     /**
      * Idea Favourites
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
         try {
+            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
+            if (!idea) return res.notFound();
             await ideationService.favouriteIdea(req.params.ideaId, req.user.userId || req.user.id);
             return res.ok();
         } catch (err) {
@@ -172,8 +198,10 @@ module.exports = function (app) {
         }
     });
 
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
         try {
+            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
+            if (!idea) return res.notFound();
             await ideationService.unfavouriteIdea(req.params.ideaId, req.user.userId || req.user.id);
             return res.ok();
         } catch (err) {

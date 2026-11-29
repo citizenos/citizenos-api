@@ -727,7 +727,7 @@ module.exports = function (app) {
     });
 
     //Copy topic
-    app.get('/api/users/:userId/topics/:topicId/duplicate', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.admin), async function (req, res, next) {
+    app.post('/api/users/:userId/topics/:topicId/duplicate', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.admin), async function (req, res, next) {
         try {
             // I wish Sequelize Model.build supported "fields". This solution requires you to add a field here once new are defined in model.
             const sourceTopic = await topicService.getById(req.params.topicId);
@@ -974,7 +974,7 @@ module.exports = function (app) {
         }
     });
 
-    app.post('/api/users/self/topics/:topicId/revert', partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.edit, true), async (req, res, next) => {
+    app.post('/api/users/self/topics/:topicId/revert', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.edit, false), async (req, res, next) => {
         try {
             const topicId = req.params.topicId;
             const rev = req.body.rev;
@@ -1012,14 +1012,15 @@ module.exports = function (app) {
         }
     });
 
-    app.get('/api/topics/:topicId/download', async (req, res, next) => {
+    const _downloadTopicDocx = async (req, res, next, requirePublic = false) => {
         try {
             const topicId = req.params.topicId;
-            //     const FILE_CREATE_MODE = '0760';
-            const destinationDir = `/tmp/${topicId}`;
-            //  await fs.mkdir(destinationDir, FILE_CREATE_MODE);
             const topic = await topicService.getById(topicId);
+            if (!topic || (requirePublic && (topic.visibility !== Topic.VISIBILITY.public || topic.status === Topic.STATUSES.draft))) {
+                return res.notFound();
+            }
 
+            const destinationDir = `/tmp/${topicId}`;
             const filePath = `${destinationDir} / ${topicId}.docx`;
 
             const doc = new CosHtmlToDocx(topic.description, topic.title, topic.intro, filePath);
@@ -1035,9 +1036,17 @@ module.exports = function (app) {
         } catch (err) {
             return next(err);
         }
+    };
+
+    app.get('/api/topics/:topicId/download', async (req, res, next) => {
+        return _downloadTopicDocx(req, res, next, true);
     });
 
-    app.get('/api/users/:userId/topics/:topicId/inlinecomments', loginCheck(['partner']), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+        return _downloadTopicDocx(req, res, next, false);
+    });
+
+    app.get('/api/users/:userId/topics/:topicId/inlinecomments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
         const topicId = req.params.topicId;
         const user = req.user;
 
@@ -1060,34 +1069,30 @@ module.exports = function (app) {
         }
     });
 
-    const _topicUpdate = async function (req, res, next) {
-        try {
-            const topicId = req.params.topicId;
-            const activityContext = {
-                ip: req.ip,
-                path: req.method + ' ' + req.path
-            };
+    const _topicUpdate = async function (req) {
+        const topicId = req.params.topicId;
+        const activityContext = {
+            ip: req.ip,
+            path: req.method + ' ' + req.path
+        };
 
-            const fieldsAllowedToUpdate = ['title', 'categories', 'endsAt', 'hashtag', 'imageUrl', 'contact', 'country', 'language', 'intro', 'sourcePartnerObjectId'];
-            if (req.locals.topic.permissions.level === TopicMemberUser.LEVELS.admin) {
-                fieldsAllowedToUpdate.push('visibility');
-                fieldsAllowedToUpdate.push('status');
-            }
-
-            const data = {};
-            Object.keys(req.body).forEach(function (key) {
-                if (fieldsAllowedToUpdate.indexOf(key) >= 0) {
-                    data[key] = req.body[key];
-                }
-            });
-            if (req.body.description) {
-                data.description = req.body.description;
-            }
-
-            await topicService.update(topicId, data, req.user.userId, activityContext);
-        } catch (err) {
-            return next(err);
+        const fieldsAllowedToUpdate = ['title', 'categories', 'endsAt', 'hashtag', 'imageUrl', 'contact', 'country', 'language', 'intro', 'sourcePartnerObjectId'];
+        if (req.locals.topic.permissions.level === TopicMemberUser.LEVELS.admin) {
+            fieldsAllowedToUpdate.push('visibility');
+            fieldsAllowedToUpdate.push('status');
         }
+
+        const data = {};
+        Object.keys(req.body).forEach(function (key) {
+            if (fieldsAllowedToUpdate.indexOf(key) >= 0) {
+                data[key] = req.body[key];
+            }
+        });
+        if (req.body.description) {
+            data.description = req.body.description;
+        }
+
+        await topicService.update(topicId, data, req.user.userId, activityContext);
     };
 
     app.post('/api/users/:userId/topics/:topicId/upload', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
@@ -1120,7 +1125,7 @@ module.exports = function (app) {
      */
     app.put('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), async function (req, res, next) {
         try {
-            await _topicUpdate(req, res, next);
+            await _topicUpdate(req);
 
             return res.ok();
         } catch (err) {
@@ -1130,7 +1135,7 @@ module.exports = function (app) {
 
     app.patch('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), async function (req, res, next) {
         try {
-            await _topicUpdate(req, res, next);
+            await _topicUpdate(req);
 
             return res.noContent();
         } catch (err) {
@@ -1424,7 +1429,7 @@ module.exports = function (app) {
                     orderSql += ` t."createdAt" ${order} `;
                     break;
                 default:
-                    orderSql += ` "t."updatedAt" DESC `;
+                    orderSql += ` t."updatedAt" DESC `;
             }
         } else {
             orderSql += ` t."updatedAt" DESC `;
@@ -1793,8 +1798,6 @@ module.exports = function (app) {
                         t.status,
                         t.visibility,
                         t.hashtag,
-                        tj."token" AS "join.token",
-                        tj."level" AS "join.level",
                         t.categories,
                         t."endsAt",
                         t.contact,
@@ -1886,10 +1889,9 @@ module.exports = function (app) {
                                 GROUP BY "ideationId"
                             ) id ON ti."ideationId" = id."ideationId"
                         ) AS ti ON (ti."topicId" = t.id)
-                        LEFT JOIN "TopicJoins" tj ON (tj."topicId" = t.id AND tj."deletedAt" IS NULL)
                         ${join}
                     WHERE ${where}
-                    GROUP BY t.id, tr.id, tr."moderatedReasonType", tr."moderatedReasonText", ti."ideationId", ti."ideaCount", tj."token", tj.level, c.id, mgc.count, tv."voteId"
+                    GROUP BY t.id, tr.id, tr."moderatedReasonType", tr."moderatedReasonText", ti."ideationId", ti."ideaCount", c.id, mgc.count, tv."voteId"
                     ${groupBy}
                     ORDER BY "lastActivity" DESC
                     LIMIT :limit OFFSET :offset
@@ -2353,6 +2355,8 @@ module.exports = function (app) {
                             return res.ok();
                         });
                     });
+            } else {
+                return res.ok();
             }
         } catch (err) {
             return next(err);
@@ -2383,8 +2387,11 @@ module.exports = function (app) {
                 sortSql = ``;
             }
             const limitDefault = 10;
+            const limitMax = 100;
             const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
             let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+            if (limit > limitMax) limit = limitMax;
+            if (limit < 1) limit = limitDefault;
             const partnerId = req.user.partnerId;
 
             let title = req.query.search;
@@ -2487,7 +2494,7 @@ module.exports = function (app) {
     /**
      * Set User preferences
     */
-    app.put('/api/users/:userId/topics/:topicId/notificationsettings', loginCheck(), async function (req, res) {
+    app.put('/api/users/:userId/topics/:topicId/notificationsettings', loginCheck(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async function (req, res, next) {
         const settings = req.body;
         const allowedFields = ['topicId', 'allowNotifications', 'preferences'];
         const finalSettings = {};
@@ -2502,17 +2509,21 @@ module.exports = function (app) {
         try {
             await db
                 .transaction(async function (t) {
-                    const topicPromise = topicService.getById(topicId);
+                    const topic = await topicService.getById(topicId);
+                    if (!topic) {
+                        return res.notFound();
+                    }
 
-                    await topicService.addUserAsMember(userId, topicId, t);
+                    if (topic.visibility === Topic.VISIBILITY.public && topic.status !== Topic.STATUSES.draft) {
+                        await topicService.addUserAsMember(userId, topicId, t);
+                    }
 
-                    const userSettingsPromise = UserNotificationSettings.findOne({
+                    let userSettings = await UserNotificationSettings.findOne({
                         where: {
                             userId,
                             topicId
                         }
                     });
-                    let [userSettings, topic] = await Promise.all([userSettingsPromise, topicPromise]);
                     if (!userSettings) {
                         const savedSettings = await UserNotificationSettings.create(
                             finalSettings,
@@ -2544,7 +2555,7 @@ module.exports = function (app) {
                     });
                 });
         } catch (err) {
-            console.log(err);
+            return next(err);
         }
     });
 

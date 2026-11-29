@@ -1320,7 +1320,7 @@ const _duplicateTopic = async function (agent, userId, topicId, expectedHttpCode
         .replace(':topicId', topicId);
 
     return agent
-        .get(path)
+        .post(path)
         .expect(expectedHttpCode)
         .expect('Content-Type', /json/);
 };

@@ -2114,8 +2114,13 @@ if (_isMainTestFile) suite('Users', function () {
                     suiteSetup(async function () {
                         userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
                         userModerator = await userLib.createUser(agentModerator, emailModerator, null, null);
-                        await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
+                        const userReporter = await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
                         topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        await models.TopicMemberUser.create({
+                            topicId: topic.id,
+                            userId: userReporter.id,
+                            level: models.TopicMemberUser.LEVELS.read
+                        });
                         ideation = (await ideationCreate(agentCreator, userCreator.id, topic.id, 'TEST ideation')).body.data;
                         await topicLib.topicUpdate(agentCreator, userCreator.id, topic.id, Topic.STATUSES.ideation);
                         idea = (await ideationIdeaCreate(agentCreator, userCreator.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
@@ -3969,8 +3974,13 @@ if (_isMainTestFile) suite('Users', function () {
                             suiteSetup(async function () {
                                 userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
                                 userModerator = await userLib.createUser(agentModerator, emailModerator, null, null);
-                                await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
+                                const userReporter = await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
                                 topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                                await models.TopicMemberUser.create({
+                                    topicId: topic.id,
+                                    userId: userReporter.id,
+                                    level: models.TopicMemberUser.LEVELS.read
+                                });
                                 ideation = (await ideationCreate(agentCreator, userCreator.id, topic.id, 'TEST ideation')).body.data;
                                 await topicLib.topicUpdate(agentCreator, userCreator.id, topic.id, Topic.STATUSES.ideation);
                                 idea = (await ideationIdeaCreate(agentCreator, userCreator.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
@@ -5320,8 +5330,13 @@ if (_isMainTestFile) suite('Users', function () {
                     suiteSetup(async function () {
                         userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
                         userModerator = await userLib.createUser(agentModerator, emailModerator, null, null);
-                        await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
+                        const userReporter = await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
                         topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        await models.TopicMemberUser.create({
+                            topicId: topic.id,
+                            userId: userReporter.id,
+                            level: models.TopicMemberUser.LEVELS.read
+                        });
                         ideation = (await ideationCreate(agentCreator, userCreator.id, topic.id, 'TEST ideation', null, false, true)).body.data;
                         await topicLib.topicUpdate(agentCreator, userCreator.id, topic.id, Topic.STATUSES.ideation);
                         idea = (await ideationIdeaCreate(agentCreator, userCreator.id, topic.id, ideation.id, 'TEST', 'TEST')).body.data;
@@ -6527,6 +6542,7 @@ if (_isMainTestFile) suite('Users', function () {
                 const description = 'This folder is just for testing';
                 setup(async function () {
                     idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
+                    delete idea.sessionId;
                     folder = (await ideationFolderCreate(agent, user.id, topic.id, ideation.id, folderName, description)).body.data;
                     folder.ideas = {
                         count: 1,
@@ -6546,6 +6562,7 @@ if (_isMainTestFile) suite('Users', function () {
                     const ideation = (await ideationCreate(agent, user.id, topic.id, 'TEST ideation', null, null, true)).body.data;
                     await topicLib.topicUpdate(agent, user.id, topic.id, Topic.STATUSES.ideation);
                     idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
+                    delete idea.sessionId;
                     folder = (await ideationFolderCreate(agent, user.id, topic.id, ideation.id, folderName, description)).body.data;
                     folder.ideas = {
                         count: 1,
@@ -6636,6 +6653,7 @@ if (_isMainTestFile) suite('Users', function () {
                         const ideation = (await ideationCreate(agent, user.id, topic.id, 'TEST ideation', null, null, true)).body.data;
                         await topicLib.topicUpdate(agent, user.id, topic.id, Topic.STATUSES.ideation);
                         const idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
+                        delete idea.sessionId;
                         const statement = 'TEST folder';
                         const description = 'This folder is just for testing';
                         const folder = (await ideationFolderCreate(agent, user.id, topic.id, ideation.id, statement, description)).body.data;
@@ -6669,6 +6687,8 @@ if (_isMainTestFile) suite('Users', function () {
                         await topicLib.topicUpdate(agent, user.id, topic.id, Topic.STATUSES.ideation);
                         const idea = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST', 'TEST', null, 'published')).body.data;
                         const idea2 = (await ideationIdeaCreate(agent, user.id, topic.id, ideation.id, 'TEST2', 'TEST2', null, 'published')).body.data;
+                        delete idea.sessionId;
+                        delete idea2.sessionId;
 
                         const statement = 'TEST folder';
                         const description = 'This folder is just for testing';

@@ -12,7 +12,9 @@ module.exports = function (app) {
     const IdeaComment = models.IdeaComment;
     const Report = models.Report;
     const IdeaReport = models.IdeaReport;
+    const TopicMemberUser = models.TopicMemberUser;
 
+    const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
     const commentsService = app.get('commentsService');
 
@@ -30,7 +32,7 @@ module.exports = function (app) {
      */
     const ideaReportsCreate = async (req, res, next) => {
         try {
-            const idea = await Idea.findByPk(req.params.ideaId);
+            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
             if (!idea) return res.notFound();
             const userId = req.user.userId || req.user.id;
 
@@ -53,12 +55,12 @@ module.exports = function (app) {
         }
     };
 
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports', loginCheck(['partner']), ideaReportsCreate);
-    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports', loginCheck(['partner']), ideaReportsCreate);
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), ideaReportsCreate);
+    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), ideaReportsCreate);
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports/:reportId', authTokenRestrictedUse, async (req, res, next) => {
         try {
-            const ideaReport = await ideationService.getReportById(req.params.reportId, req.params.ideaId);
+            const ideaReport = await ideationService.getReportById(req.params.reportId, req.params.ideaId, req.params.ideationId, req.params.topicId);
             if (!ideaReport) return res.notFound();
             return res.ok(ideaReport);
         } catch (err) {
@@ -67,7 +69,7 @@ module.exports = function (app) {
     });
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports/:reportId', authTokenRestrictedUse, async (req, res, next) => {
         try {
-            const ideaReport = await ideationService.getReportById(req.params.reportId, req.params.ideaId);
+            const ideaReport = await ideationService.getReportById(req.params.reportId, req.params.ideaId, req.params.ideationId, req.params.topicId);
             if (!ideaReport) return res.notFound();
             return res.ok(ideaReport);
         } catch (err) {
@@ -78,15 +80,15 @@ module.exports = function (app) {
     app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/reports/:reportId/moderate', authTokenRestrictedUse, async (req, res, next) => {
         try {
             if (!req.body.type) return res.badRequest({ type: 'Property type is required' });
-            await ideationService.moderateIdeaReport(req.params.reportId, req.params.ideaId, req.params.topicId, req.body, req.locals.tokenDecoded.userId, { ip: req.ip, path: req.method + ' ' + req.path });
+            await ideationService.moderateIdeaReport(req.params.reportId, req.params.ideaId, req.params.topicId, req.body, req.locals.tokenDecoded.userId, { ip: req.ip, path: req.method + ' ' + req.path }, null, req.params.ideationId);
             return res.ok();
         } catch (err) {
             next(err);
         }
     });
 
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), commentsLib.createReport);
-    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), commentsLib.createReport);
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createReport);
+    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createReport);
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentsLib.readReport);
     app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentsLib.readReport);

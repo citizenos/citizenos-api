@@ -1,0 +1,942 @@
+'use strict';
+
+const chai = require('chai');
+const assert = chai.assert;
+const request = require('supertest');
+const crypto = require('crypto');
+const uuid = require('uuid');
+
+const app = require('../../app');
+const config = app.get('config');
+const models = app.get('models');
+const db = models.sequelize;
+const cosEtherpad = app.get('cosEtherpad');
+const cosSignature = app.get('cosSignature');
+const cryptoLib = app.get('cryptoLib');
+const urlLib = app.get('urlLib');
+const util = app.get('util');
+const ssrf = app.get('ssrf');
+const cosUpload = app.get('cosUpload');
+const jwt = app.get('jwt');
+
+const shared = require('../utils/shared');
+const userLib = require('./lib/user')(app);
+
+const User = models.User;
+const UserConnection = models.UserConnection;
+const Topic = models.Topic;
+const TopicMemberUser = models.TopicMemberUser;
+const TopicJoin = models.TopicJoin;
+const TopicVote = models.TopicVote;
+const Vote = models.Vote;
+const VoteOption = models.VoteOption;
+const Group = models.Group;
+const GroupMemberUser = models.GroupMemberUser;
+const GroupInviteUser = models.GroupInviteUser;
+const GroupJoin = models.GroupJoin;
+const Request = models.Request;
+const Ideation = models.Ideation;
+const TopicIdeation = models.TopicIdeation;
+const Idea = models.Idea;
+const Folder = models.Folder;
+const Discussion = models.Discussion;
+const TopicDiscussion = models.TopicDiscussion;
+const Comment = models.Comment;
+
+suite('Security Audit Regression (Phase 6)', function () {
+    let originalSyncTopicWithPad;
+    let originalCreateTopic;
+    let originalDeleteTopic;
+    let originalCreateVoteFiles;
+
+    suiteSetup(async function () {
+        originalSyncTopicWithPad = cosEtherpad.syncTopicWithPad;
+        cosEtherpad.syncTopicWithPad = async function (topicId) {
+            return Topic.findOne({ where: { id: topicId } });
+        };
+
+        originalCreateTopic = cosEtherpad.createTopic;
+        cosEtherpad.createTopic = async function () {
+            return Promise.resolve();
+        };
+
+        originalDeleteTopic = cosEtherpad.deleteTopic;
+        cosEtherpad.deleteTopic = async function () {
+            return Promise.resolve();
+        };
+
+        originalCreateVoteFiles = cosSignature.createVoteFiles;
+        cosSignature.createVoteFiles = async function () {
+            return Promise.resolve();
+        };
+
+        await shared.syncDb();
+    });
+
+    suiteTeardown(function () {
+        cosEtherpad.syncTopicWithPad = originalSyncTopicWithPad;
+        cosEtherpad.createTopic = originalCreateTopic;
+        cosEtherpad.deleteTopic = originalDeleteTopic;
+        cosSignature.createVoteFiles = originalCreateVoteFiles;
+    });
+
+    test('SEC-01: Web-eID /id/init issues nonce cookie and /id rejects unverified/forged auth', async function () {
+        const agent = request.agent(app);
+
+        const initRes = await agent
+            .get('/api/auth/id/init')
+            .expect(200);
+        assert.isString(initRes.body.data.nonce);
+        assert.isAbove(initRes.body.data.nonce.length, 10);
+        const cookies = initRes.headers['set-cookie'] || [];
+        assert.isTrue(cookies.some((c) => c.startsWith('cos.idNonce=')));
+
+        await agent
+            .post('/api/auth/id')
+            .send({ unverifiedCertificate: 'deadbeef' })
+            .expect(400);
+
+        await agent
+            .post('/api/auth/id')
+            .set('X-SSL-Client-Cert', 'deadbeef')
+            .send({})
+            .expect(400);
+
+        await agent
+            .post('/api/auth/id')
+            .send({
+                unverifiedCertificate: Buffer.from('invalid').toString('base64'),
+                signature: Buffer.from('invalidsig').toString('base64'),
+                algorithm: 'RS256'
+            })
+            .expect(400);
+    });
+
+    test('SEC-02 & SEC-11: Activity feed safely neutralizes SQLi / non-UUID sourcePartnerId and prevents OR feed leak', async function () {
+        const ownerAgent = request.agent(app);
+        const outsiderAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const outsider = await userLib.createUserAndLogin(outsiderAgent);
+
+        const privateTopic = await Topic.create({
+            title: 'Secret Private Activity Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({
+            topicId: privateTopic.id,
+            userId: owner.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+
+        await ownerAgent
+            .put(`/api/users/self/topics/${privateTopic.id}`)
+            .send({ title: 'Updated Secret Title' })
+            .expect(200);
+
+        // Dollar-quote and backslash SQLi attempts must not cause 500 or leak private activity; invalid sourcePartnerId is rejected (400)
+        await request(app)
+            .get('/api/activities')
+            .query({
+                include: ['view', 'topic'],
+                sourcePartnerId: "not-a-uuid$$'; SELECT 1; --\\"
+            })
+            .expect(400);
+
+        const publicRes = await request(app)
+            .get('/api/activities')
+            .query({ include: ['view', 'topic'] })
+            .expect(200);
+        const publicStr = JSON.stringify(publicRes.body.data);
+        assert.notInclude(publicStr, privateTopic.id);
+
+        const outsiderRes = await outsiderAgent
+            .get(`/api/users/${outsider.id}/activities`)
+            .query({ include: ['view', 'topic'] })
+            .expect(200);
+        assert.notInclude(JSON.stringify(outsiderRes.body.data), privateTopic.id);
+    });
+
+    test('SEC-03: Ideation ideas endpoint handles malformed demographics JSON (400) and SQLi orderBy/order safely', async function () {
+        const agent = request.agent(app);
+        const user = await userLib.createUserAndLogin(agent);
+
+        const topic = await Topic.create({
+            title: 'Ideation SQLi Topic',
+            creatorId: user.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.ideation,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({
+            topicId: topic.id,
+            userId: user.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+        const ideation = await Ideation.create({
+            creatorId: user.id,
+            question: 'How to secure?'
+        });
+        await TopicIdeation.create({
+            topicId: topic.id,
+            ideationId: ideation.id
+        });
+        await Idea.create({
+            ideationId: ideation.id,
+            authorId: user.id,
+            statement: 'Safe idea',
+            description: 'Details',
+            status: 'published'
+        });
+
+        await request(app)
+            .get(`/api/topics/${topic.id}/ideations/${ideation.id}/ideas`)
+            .query({ demographics: '{not-valid-json' })
+            .expect(400);
+
+        const sqliRes = await request(app)
+            .get(`/api/topics/${topic.id}/ideations/${ideation.id}/ideas`)
+            .query({
+                orderBy: 'id; DROP TABLE "Users"; --',
+                order: 'DESC; SELECT 1; --',
+                demographics: JSON.stringify({ "age' OR '1'='1": ['18-25'] })
+            })
+            .expect(200);
+        assert.isArray(sqliRes.body.data.rows);
+    });
+
+    test('SEC-04: Private notificationsettings cannot escalate membership and Vote tokens enforce topicId/voteId binding', async function () {
+        const ownerAgent = request.agent(app);
+        const attackerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const attacker = await userLib.createUserAndLogin(attackerAgent);
+
+        const privateTopic = await Topic.create({
+            title: 'Private Vote & Notification Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({
+            topicId: privateTopic.id,
+            userId: owner.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+
+        await attackerAgent
+            .put(`/api/users/${attacker.id}/topics/${privateTopic.id}/notificationsettings`)
+            .send({ allowNotifications: true })
+            .expect(403);
+
+        const escalatedMembership = await TopicMemberUser.findOne({
+            where: { topicId: privateTopic.id, userId: attacker.id }
+        });
+        assert.isNull(escalatedMembership);
+
+        const topicA = await Topic.create({
+            title: 'Vote Topic A',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topicA.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const topicB = await Topic.create({
+            title: 'Vote Topic B',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topicB.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const voteA = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topicA.id, voteId: voteA.id });
+        const voteOptA = await VoteOption.create({ voteId: voteA.id, value: 'Yes' });
+
+        const voteB = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topicB.id, voteId: voteB.id });
+
+        const signToken = jwt.sign(
+            {
+                sessionDataEncrypted: cryptoLib.encrypt(config.session.secret, {
+                    topicId: topicA.id,
+                    voteId: voteA.id,
+                    userId: owner.id,
+                    signingMethod: Vote.SIGNING_METHODS.idCard,
+                    voteOptions: [{ id: voteOptA.id, value: 'Yes' }]
+                })
+            },
+            config.session.privateKey,
+            { expiresIn: '5m', algorithm: config.session.algorithm }
+        );
+
+        // Using topicA/voteA token against topicB/voteA or topicB/voteB must fail
+        await ownerAgent
+            .post(`/api/users/${owner.id}/topics/${topicB.id}/votes/${voteA.id}/sign`)
+            .send({ token: signToken, signatureValue: 'deadbeef' })
+            .expect(400);
+
+        await ownerAgent
+            .get(`/api/users/${owner.id}/topics/${topicB.id}/votes/${voteB.id}/status`)
+            .query({ token: signToken })
+            .expect(400);
+    });
+
+    test('SEC-05: Signup cannot take over NULL-password invited user without valid inviteId, and /api/invite/view does not verify email', async function () {
+        const invitedEmail = 'invited_' + uuid.v4() + '@test.ee';
+        const invitedUser = await User.create({
+            email: invitedEmail,
+            password: null,
+            name: 'Invited Person',
+            source: User.SOURCES.citizenos,
+            emailIsVerified: false
+        });
+
+        const viewRes = await request(app)
+            .get('/api/invite/view')
+            .query({ email: invitedEmail })
+            .expect(302);
+        assert.include(viewRes.headers.location, '/account/login');
+
+        let reloaded = await User.findByPk(invitedUser.id);
+        assert.isFalse(reloaded.emailIsVerified);
+
+        const signupRes = await request(app)
+            .post('/api/auth/signup')
+            .send({
+                email: invitedEmail,
+                password: 'AttackerPassword1!'
+            })
+            .expect(200);
+        assert.isUndefined(signupRes.headers['set-cookie']);
+
+        reloaded = await User.findByPk(invitedUser.id);
+        assert.isNull(reloaded.password);
+        assert.isFalse(reloaded.emailIsVerified);
+    });
+
+    test('SEC-06: Public GET /api/topics and GET /api/groups do not expose join.token or join.level', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+
+        const pubTopic = await Topic.create({
+            title: 'Public Listing Token Test ' + uuid.v4(),
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({
+            topicId: pubTopic.id,
+            userId: owner.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+        await TopicJoin.create({
+            topicId: pubTopic.id,
+            token: 'SEC_' + uuid.v4().slice(0, 8),
+            level: TopicMemberUser.LEVELS.admin
+        });
+
+        const pubGroup = await Group.create({
+            name: 'Public Group Token Test ' + uuid.v4(),
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.public
+        });
+        await GroupMemberUser.create({
+            groupId: pubGroup.id,
+            userId: owner.id,
+            level: GroupMemberUser.LEVELS.admin
+        });
+        await GroupJoin.create({
+            groupId: pubGroup.id,
+            token: 'SEC_' + uuid.v4().slice(0, 8),
+            level: GroupMemberUser.LEVELS.admin
+        });
+
+        const topicsRes = await request(app).get('/api/topics').query({ limit: 100 }).expect(200);
+        const foundTopic = topicsRes.body.data.rows.find((t) => t.id === pubTopic.id);
+        assert.isDefined(foundTopic);
+        assert.isUndefined(foundTopic.join);
+
+        const groupsRes = await request(app).get('/api/groups').query({ limit: 100 }).expect(200);
+        const foundGroup = groupsRes.body.data.rows.find((g) => g.id === pubGroup.id);
+        assert.isDefined(foundGroup);
+        assert.isUndefined(foundGroup.join);
+    });
+
+    test('SEC-07: CORS rejects lookalike origins and login cookie includes SameSite', async function () {
+        const spoofed1 = await request(app)
+            .get('/api/topics')
+            .set('Origin', 'https://citizenos.com.evil.example')
+            .expect(200);
+        assert.isUndefined(spoofed1.headers['access-control-allow-origin']);
+
+        const spoofed2 = await request(app)
+            .get('/api/topics')
+            .set('Origin', 'https://dev.citizenos.com.evil.example')
+            .expect(200);
+        assert.isUndefined(spoofed2.headers['access-control-allow-origin']);
+
+        const spoofed3 = await request(app)
+            .get('/api/topics')
+            .set('Origin', 'https://citizenos-evil.com')
+            .expect(200);
+        assert.isUndefined(spoofed3.headers['access-control-allow-origin']);
+
+        const validOrigin = await request(app)
+            .get('/api/topics')
+            .set('Origin', 'http://localhost:3000')
+            .expect(200);
+        assert.equal(validOrigin.headers['access-control-allow-origin'], 'http://localhost:3000');
+
+        const agent = request.agent(app);
+        const pw = 'CookieTest1!';
+        const email = 'cookie_' + uuid.v4() + '@test.ee';
+        await userLib.createUser(agent, email, pw, null);
+        const loginRes = await agent
+            .post('/api/auth/login')
+            .send({ email, password: pw })
+            .expect(200);
+        const setCookie = (loginRes.headers['set-cookie'] || []).join(';');
+        assert.match(setCookie, /SameSite=/i);
+    });
+
+    test('SEC-08: Enforces auth & visibility checks across userconnections, download, members, and group upload', async function () {
+        const ownerAgent = request.agent(app);
+        const otherAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const other = await userLib.createUserAndLogin(otherAgent);
+
+        await request(app).get(`/api/users/${owner.id}/userconnections`).expect(401);
+        await otherAgent.get(`/api/users/${owner.id}/userconnections`).expect(403);
+
+        const privTopic = await Topic.create({
+            title: 'Private Download Guard Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: privTopic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        await request(app).get(`/api/topics/${privTopic.id}/download`).expect(404);
+        await request(app).get(`/api/topics/${privTopic.id}/members/groups`).expect(404);
+
+        const privGroup = await Group.create({
+            name: 'Private Group Guard',
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.private
+        });
+        await GroupMemberUser.create({ groupId: privGroup.id, userId: owner.id, level: GroupMemberUser.LEVELS.admin });
+        await GroupMemberUser.create({ groupId: privGroup.id, userId: other.id, level: GroupMemberUser.LEVELS.read });
+
+        await otherAgent.post(`/api/users/${other.id}/groups/${privGroup.id}/upload`).expect(403);
+        await request(app).get(`/api/groups/${privGroup.id}/members/topics`).expect(404);
+        await request(app).get(`/api/groups/${privGroup.id}/members/users`).expect(404);
+
+        const pubGroup = await Group.create({
+            name: 'Public Group Invite Leak Guard',
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.public
+        });
+        await GroupMemberUser.create({ groupId: pubGroup.id, userId: owner.id, level: GroupMemberUser.LEVELS.admin });
+        await GroupMemberUser.create({ groupId: pubGroup.id, userId: other.id, level: GroupMemberUser.LEVELS.read });
+        const invitedStranger = await User.create({
+            email: 'secret_invitee_' + uuid.v4() + '@test.ee',
+            name: 'Hidden Invitee',
+            source: User.SOURCES.citizenos
+        });
+        await GroupInviteUser.create({
+            groupId: pubGroup.id,
+            creatorId: owner.id,
+            userId: invitedStranger.id,
+            level: GroupMemberUser.LEVELS.read
+        });
+
+        const pubMembersRes = await request(app)
+            .get(`/api/groups/${pubGroup.id}/members/users`)
+            .query({ include: 'invite' })
+            .expect(200);
+        assert.notInclude(JSON.stringify(pubMembersRes.body.data), invitedStranger.id);
+
+        const nonAdminRes = await otherAgent
+            .get(`/api/users/${other.id}/groups/${pubGroup.id}/members/users`)
+            .query({ include: 'invite' })
+            .expect(200);
+        assert.notInclude(JSON.stringify(nonAdminRes.body.data), invitedStranger.id);
+    });
+
+    test('SEC-09: Internal Etherpad permissions route enforces strict visibility/status precedence', async function () {
+        const ownerAgent = request.agent(app);
+        const outsiderAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const outsider = await userLib.createUserAndLogin(outsiderAgent);
+
+        for (const status of [Topic.STATUSES.voting, Topic.STATUSES.followUp, Topic.STATUSES.closed]) {
+            const privTopic = await Topic.create({
+                title: 'Priv Status ' + status,
+                creatorId: owner.id,
+                visibility: Topic.VISIBILITY.private,
+                status,
+                padUrl: 'https://pad.test/p/' + uuid.v4()
+            });
+            await TopicMemberUser.create({ topicId: privTopic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+            const res = await request(app)
+                .get(`/api/internal/topics/${privTopic.id}/permissions`)
+                .set('X-API-KEY', config.api.key)
+                .query({ userId: outsider.id })
+                .expect(200);
+            assert.equal(res.body.data.level, TopicMemberUser.LEVELS.none);
+        }
+
+        const pubDraft = await Topic.create({
+            title: 'Public Draft',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.draft,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: pubDraft.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const resWithUser = await request(app)
+            .get(`/api/internal/topics/${pubDraft.id}/permissions`)
+            .set('X-API-KEY', config.api.key)
+            .query({ userId: outsider.id })
+            .expect(200);
+        assert.equal(resWithUser.body.data.level, TopicMemberUser.LEVELS.none);
+
+        const resNoUser = await request(app)
+            .get(`/api/internal/topics/${pubDraft.id}/permissions`)
+            .set('X-API-KEY', config.api.key)
+            .expect(200);
+        assert.equal(resNoUser.body.data.level, TopicMemberUser.LEVELS.none);
+    });
+
+    test('SEC-10: Cross-resource BOLA blocked on group topic requests, ideation, and discussion hierarchies', async function () {
+        const victimAgent = request.agent(app);
+        const attackerAgent = request.agent(app);
+        const victim = await userLib.createUserAndLogin(victimAgent);
+        const attacker = await userLib.createUserAndLogin(attackerAgent);
+
+        // 1. Group requests/topics/:requestId BOLA
+        const victimGroup = await Group.create({ name: 'Victim Group', creatorId: victim.id, visibility: Group.VISIBILITY.private });
+        await GroupMemberUser.create({ groupId: victimGroup.id, userId: victim.id, level: GroupMemberUser.LEVELS.admin });
+        const attackerGroup = await Group.create({ name: 'Attacker Group', creatorId: attacker.id, visibility: Group.VISIBILITY.private });
+        await GroupMemberUser.create({ groupId: attackerGroup.id, userId: attacker.id, level: GroupMemberUser.LEVELS.admin });
+
+        const victimTopic = await Topic.create({
+            title: 'Victim Topic',
+            creatorId: victim.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.ideation,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: victimTopic.id, userId: victim.id, level: TopicMemberUser.LEVELS.admin });
+
+        const victimReq = await Request.create({
+            type: Request.TYPES.addTopicGroup,
+            topicId: victimTopic.id,
+            groupId: victimGroup.id,
+            creatorId: victim.id,
+            text: 'Request text',
+            level: TopicMemberUser.LEVELS.read
+        });
+
+        await attackerAgent
+            .get(`/api/users/${attacker.id}/groups/${attackerGroup.id}/requests/topics/${victimReq.id}`)
+            .expect(404);
+        await attackerAgent
+            .delete(`/api/users/${attacker.id}/groups/${attackerGroup.id}/requests/topics/${victimReq.id}`)
+            .expect(404);
+
+        // 2. Ideation cross-topic hierarchy BOLA & anonymous draft edit protection
+        const victimIdeation = await Ideation.create({ creatorId: victim.id, question: 'Victim Ideation', allowAnonymous: true });
+        await TopicIdeation.create({ topicId: victimTopic.id, ideationId: victimIdeation.id });
+        const victimFolder = await Folder.create({ ideationId: victimIdeation.id, creatorId: victim.id, name: 'Victim Folder' });
+
+        const attackerTopic = await Topic.create({
+            title: 'Attacker Topic',
+            creatorId: attacker.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.ideation,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: attackerTopic.id, userId: attacker.id, level: TopicMemberUser.LEVELS.admin });
+
+        const createDraftRes = await victimAgent
+            .post(`/api/users/${victim.id}/topics/${victimTopic.id}/ideations/${victimIdeation.id}/ideas`)
+            .send({ statement: 'Anon draft', description: 'Private draft', status: 'draft' })
+            .expect(201);
+        const draftIdeaId = createDraftRes.body.data.id;
+
+        await attackerAgent
+            .get(`/api/topics/${attackerTopic.id}/ideations/${victimIdeation.id}/ideas`)
+            .expect(404);
+        await attackerAgent
+            .get(`/api/topics/${attackerTopic.id}/ideations/${victimIdeation.id}/folders/${victimFolder.id}`)
+            .expect(404);
+
+        // Other member added to victimTopic still cannot overwrite creator's anonymous draft idea
+        await TopicMemberUser.create({ topicId: victimTopic.id, userId: attacker.id, level: TopicMemberUser.LEVELS.read });
+        await attackerAgent
+            .put(`/api/users/${attacker.id}/topics/${victimTopic.id}/ideations/${victimIdeation.id}/ideas/${draftIdeaId}`)
+            .send({ statement: 'Hijacked' })
+            .expect(403);
+
+        // 3. Discussion cross-topic hierarchy BOLA
+        await victimTopic.update({ status: Topic.STATUSES.inProgress });
+        const victimDiscussion = await Discussion.create({ creatorId: victim.id, question: 'Victim Q?' });
+        await TopicDiscussion.create({ topicId: victimTopic.id, discussionId: victimDiscussion.id });
+        const commentRes = await victimAgent
+            .post(`/api/users/${victim.id}/topics/${victimTopic.id}/discussions/${victimDiscussion.id}/comments`)
+            .send({ type: Comment.TYPES.pro, subject: 'Subj', text: 'Text' })
+            .expect(201);
+        const victimComment = commentRes.body.data;
+
+        await attackerAgent
+            .get(`/api/users/${attacker.id}/topics/${attackerTopic.id}/discussions/${victimDiscussion.id}/comments`)
+            .expect(404);
+        await attackerAgent
+            .post(`/api/users/${attacker.id}/topics/${attackerTopic.id}/discussions/${victimDiscussion.id}/comments/${victimComment.id}/reports`)
+            .send({ type: 'abuse', text: 'Cross topic' })
+            .expect(404);
+    });
+
+    test('SEC-12: Password hashing uses scrypt, upgrades legacy SHA-256 on login, and safeEqual / API key checks reject invalid secrets', async function () {
+        const scryptHash = cryptoLib.hashPassword('StrongPass1!');
+        assert.isTrue(cryptoLib.isScryptHash(scryptHash));
+        assert.isTrue(cryptoLib.verifyPassword('StrongPass1!', scryptHash));
+        assert.isFalse(cryptoLib.verifyPassword('WrongPass1!', scryptHash));
+
+        assert.isTrue(cryptoLib.safeEqual('secret-token-123', 'secret-token-123'));
+        assert.isFalse(cryptoLib.safeEqual('secret-token-123', 'secret-token-124'));
+        assert.isFalse(cryptoLib.safeEqual('short', 'longer-value'));
+
+        const legacyPassword = 'LegacyPassword1!';
+        const legacyEmail = 'legacy_' + uuid.v4() + '@test.ee';
+        const legacyUser = await User.create({
+            email: legacyEmail,
+            password: 'PlaceholderPass1!',
+            name: 'Legacy User',
+            source: User.SOURCES.citizenos,
+            emailIsVerified: true
+        });
+        const legacySha256 = cryptoLib.getHash(legacyPassword, 'sha256');
+        await db.query('UPDATE "Users" SET password = :hash WHERE id = :id', {
+            replacements: { hash: legacySha256, id: legacyUser.id }
+        });
+
+        await request(app)
+            .post('/api/auth/login')
+            .send({ email: legacyEmail, password: legacyPassword })
+            .expect(200);
+
+        const upgraded = await User.findByPk(legacyUser.id);
+        assert.isTrue(cryptoLib.isScryptHash(upgraded.password));
+
+        await request(app)
+            .get(`/api/internal/topics/${uuid.v4()}/permissions`)
+            .set('X-API-KEY', 'wrong-key')
+            .expect(401);
+    });
+
+    test('SEC-13 & SEC-33: Outbound URL validation blocks SSRF and untrusted download URLs', async function () {
+        const badUrls = [
+            'https://127.0.0.1/image.png',
+            'https://169.254.169.254/latest/meta-data/',
+            'https://10.0.0.1/secret.png',
+            'http://test.app.citizenos.com/logo.png',
+            'file:///etc/passwd',
+            'https://evil.example.com/payload.pdf'
+        ];
+
+        for (const bad of badUrls) {
+            let threw = false;
+            try {
+                await ssrf.validateOutboundUrl(bad, config, { requireAllowlist: true });
+            } catch {
+                threw = true;
+            }
+            assert.isTrue(threw, `Expected ssrf.validateOutboundUrl to reject ${bad}`);
+
+            const downloadAllowed = await cosUpload.isAllowedDownloadUrl(bad);
+            assert.isFalse(downloadAllowed, `Expected cosUpload.isAllowedDownloadUrl to reject ${bad}`);
+        }
+    });
+
+    test('SEC-15: Group invites disallow non-members on public groups, reject expired/deleted invites, and enforce checkPermissionsForGroups', async function () {
+        const ownerAgent = request.agent(app);
+        const outsiderAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const outsider = await userLib.createUserAndLogin(outsiderAgent);
+
+        const pubGroup = await Group.create({
+            name: 'Public Invite Guard Group',
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.public
+        });
+        await GroupMemberUser.create({ groupId: pubGroup.id, userId: owner.id, level: GroupMemberUser.LEVELS.admin });
+
+        await outsiderAgent
+            .post(`/api/users/${outsider.id}/groups/${pubGroup.id}/invites/users`)
+            .send([{ userId: outsider.id, level: GroupMemberUser.LEVELS.read }])
+            .expect(403);
+
+        // Expired group invite rejected on /accept
+        const expiredInvite = await GroupInviteUser.create(
+            {
+                groupId: pubGroup.id,
+                creatorId: owner.id,
+                userId: outsider.id,
+                level: GroupMemberUser.LEVELS.read,
+                expiresAt: new Date(Date.now() - 60000)
+            },
+            { validate: false }
+        );
+        await outsiderAgent
+            .post(`/api/users/${outsider.id}/groups/${pubGroup.id}/invites/users/${expiredInvite.id}/accept`)
+            .expect(410);
+
+        // Outsider with read level in private group cannot attach group with admin level to a topic
+        const privGroup = await Group.create({
+            name: 'Private Permission Group',
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.private
+        });
+        await GroupMemberUser.create({ groupId: privGroup.id, userId: owner.id, level: GroupMemberUser.LEVELS.admin });
+        await GroupMemberUser.create({ groupId: privGroup.id, userId: outsider.id, level: GroupMemberUser.LEVELS.read });
+
+        const outsiderTopic = await Topic.create({
+            title: 'Outsider Topic',
+            creatorId: outsider.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: outsiderTopic.id, userId: outsider.id, level: TopicMemberUser.LEVELS.admin });
+
+        await outsiderAgent
+            .post(`/api/users/${outsider.id}/topics/${outsiderTopic.id}/members/groups`)
+            .send([{ groupId: privGroup.id, level: TopicMemberUser.LEVELS.admin }])
+            .expect(403);
+    });
+
+    test('SEC-16 & SEC-17: Rate limiter case-normalizes email buckets and PID lookup does not match % wildcard', async function () {
+        const emailLower = 'ratelimit_' + uuid.v4().slice(0, 8) + '@test.ee';
+        const emailMixed = emailLower.replace('ratelimit', 'RateLimit').replace('@test.ee', '@Test.EE');
+        const pw = 'RatePass1!';
+        const agent = request.agent(app);
+        await userLib.createUser(agent, emailLower, pw, null);
+
+        const prevRateLimit = process.env.ENABLE_RATE_LIMIT;
+        process.env.ENABLE_RATE_LIMIT = 'true';
+        const forwardedIp = `${Math.floor(Math.random() * 200) + 10}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+
+        try {
+            for (let i = 0; i < 10; i++) {
+                await request(app)
+                    .post('/api/auth/login')
+                    .set('X-Forwarded-For', forwardedIp)
+                    .send({ email: emailMixed, password: pw })
+                    .expect(200);
+            }
+            await request(app)
+                .post('/api/auth/login')
+                .set('X-Forwarded-For', forwardedIp)
+                .send({ email: emailLower, password: pw })
+                .expect(429);
+        } finally {
+            if (prevRateLimit === undefined) {
+                delete process.env.ENABLE_RATE_LIMIT;
+            } else {
+                process.env.ENABLE_RATE_LIMIT = prevRateLimit;
+            }
+        }
+
+        // Wildcard '%' PID lookup must not return an existing e-ID connected user
+        const existingUser = await User.create({
+            email: 'eiduser_' + uuid.v4() + '@test.ee',
+            name: 'Existing EID',
+            source: User.SOURCES.citizenos,
+            emailIsVerified: true
+        });
+        await UserConnection.create({
+            userId: existingUser.id,
+            connectionId: UserConnection.CONNECTION_IDS.esteid,
+            connectionUserId: 'PNOEE-38001010001',
+            connectionData: {}
+        });
+
+        const authHelpers = app.get('authHelpers');
+        const [foundOrCreated] = await authHelpers.getUserByPersonalId(
+            { pid: '%', firstName: 'Wildcard', lastName: 'Probe' },
+            UserConnection.CONNECTION_IDS.esteid,
+            { ip: '127.0.0.1', method: 'POST', path: '/api/auth/id' }
+        );
+        assert.notEqual(foundOrCreated.id, existingUser.id);
+    });
+
+    test('SEC-19: urlLib.validateRedirectUrl blocks external, protocol-relative, and javascript: URLs', function () {
+        const fallback = urlLib.getFe('/');
+        assert.equal(urlLib.validateRedirectUrl('https://evil.example/phish'), fallback);
+        assert.equal(urlLib.validateRedirectUrl('//evil.example/phish'), fallback);
+        assert.equal(urlLib.validateRedirectUrl('javascript:alert(1)'), fallback);
+        assert.equal(urlLib.validateRedirectUrl('/en/topics/123'), urlLib.getFe('/en/topics/123'));
+        assert.equal(urlLib.validateRedirectUrl(`${config.url.fe}/my/topics`), `${config.url.fe}/my/topics`);
+    });
+
+    test('SEC-20: Suppresses PII leaks in signup, public group reads, and ideation idea responses', async function () {
+        const email = 'pii_' + uuid.v4() + '@test.ee';
+        const signupRes = await request(app)
+            .post('/api/auth/signup')
+            .send({ email, password: 'PiiPassword1!', name: 'PII User' })
+            .expect(200);
+        assert.isUndefined(signupRes.body.data);
+        assert.notInclude(JSON.stringify(signupRes.body), 'emailVerificationCode');
+
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const pubGroup = await Group.create({
+            name: 'Public PII Group',
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.public
+        });
+        const groupRes = await request(app).get(`/api/groups/${pubGroup.id}`).expect(200);
+        assert.isUndefined(groupRes.body.data.creator.email);
+
+        const pubTopic = await Topic.create({
+            title: 'Public PII Ideation',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.ideation,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: pubTopic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+        const ideation = await Ideation.create({ creatorId: owner.id, question: 'PII?' });
+        await TopicIdeation.create({ topicId: pubTopic.id, ideationId: ideation.id });
+        const idea = await Idea.create({
+            ideationId: ideation.id,
+            authorId: owner.id,
+            statement: 'PII idea',
+            description: 'Desc',
+            status: 'published'
+        });
+
+        const ideasRes = await request(app)
+            .get(`/api/topics/${pubTopic.id}/ideations/${ideation.id}/ideas`)
+            .expect(200);
+        assert.isUndefined(ideasRes.body.data.rows[0].author.email);
+        assert.isUndefined(ideasRes.body.data.rows[0].sessionId);
+
+        const ideaRes = await request(app)
+            .get(`/api/topics/${pubTopic.id}/ideations/${ideation.id}/ideas/${idea.id}`)
+            .expect(200);
+        assert.isUndefined(ideaRes.body.data.author.email);
+        assert.isUndefined(ideaRes.body.data.sessionId);
+    });
+
+    test('SEC-21: Rejects foreign internal imageUrl ownership in group updates', async function () {
+        const agent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(agent);
+        const groupA = await Group.create({ name: 'Group A', creatorId: owner.id });
+        const groupB = await Group.create({ name: 'Group B', creatorId: owner.id });
+        await GroupMemberUser.create({ groupId: groupA.id, userId: owner.id, level: GroupMemberUser.LEVELS.admin });
+
+        await agent
+            .put(`/api/users/${owner.id}/groups/${groupA.id}`)
+            .send({ imageUrl: `${config.url.api}/uploads/groups/${groupB.id}/victim.png` })
+            .expect(403);
+    });
+
+    test('SEC-22 & SEC-28: Removes /api/test and blocks GET on logout, duplicate, and newsletter', async function () {
+        await request(app).get('/api/test').expect(404);
+        await request(app).get('/api/auth/logout').expect(404);
+        await request(app).get(`/api/users/self/topics/${uuid.v4()}/duplicate`).expect(404);
+        await request(app).get('/api/newsletter').expect(404);
+    });
+
+    test('SEC-23: Password change invalidates previously issued JWT sessions', async function () {
+        const oldAgent = request.agent(app);
+        const pw1 = 'OldPassword1!';
+        const pw2 = 'NewPassword1!';
+        const email = 'pwchange_' + uuid.v4() + '@test.ee';
+        await userLib.createUser(oldAgent, email, pw1, null);
+        await oldAgent.post('/api/auth/login').send({ email, password: pw1 }).expect(200);
+        await oldAgent.get('/api/auth/status').expect(200);
+
+        // Wait >1s so JWT iat differs in integer seconds from passwordChangedAt
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+
+        await oldAgent
+            .post('/api/auth/password')
+            .send({ currentPassword: pw1, newPassword: pw2 })
+            .expect(200);
+
+        // Simulate a stale prior cookie captured before password change
+        const staleToken = jwt.sign(
+            {
+                userId: (await User.findOne({ where: { email } })).id,
+                tokenId: uuid.v4(),
+                iat: Math.floor((Date.now() - 5000) / 1000)
+            },
+            config.session.privateKey,
+            { expiresIn: '1h', algorithm: config.session.algorithm }
+        );
+        await request(app)
+            .get('/api/auth/status')
+            .set('Cookie', `${config.session.name}=${staleToken}`)
+            .expect(401);
+    });
+
+    test('SEC-24 & SEC-25: maskLogData redacts secrets/headers and Helmet + pagination limitMax are enforced', async function () {
+        const masked = util.maskLogData({
+            authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.sig',
+            cookie: 'app.sid=secret',
+            password: 'PlainPassword123',
+            token: 'secret-tok',
+            apiKey: 'secret-api-key',
+            email: 'alice@example.com'
+        });
+        assert.equal(masked.authorization, '[REDACTED]');
+        assert.equal(masked.cookie, '[REDACTED]');
+        assert.equal(masked.password, '[REDACTED]');
+        assert.equal(masked.token, '[REDACTED]');
+        assert.equal(masked.apiKey, '[REDACTED]');
+        assert.notInclude(masked.email, 'alice@');
+
+        const res = await request(app)
+            .get('/api/topics')
+            .query({ limit: 99999 })
+            .expect(200);
+        assert.equal(res.headers['x-content-type-options'], 'nosniff');
+        assert.isArray(res.body.data.rows);
+        assert.isAtMost(res.body.data.rows.length, 100);
+    });
+
+    test('SEC-32: Symmetric encryption uses AES-256-GCM with tamper detection and legacy AES-CTR decryption compatibility', function () {
+        const secret = config.session.secret;
+        const payload = { voteId: uuid.v4(), pid: '38001010001' };
+        const ciphertext = cryptoLib.encrypt(secret, payload);
+        assert.isTrue(ciphertext.startsWith('gcm:'));
+        assert.deepEqual(cryptoLib.decrypt(secret, ciphertext), payload);
+
+        const parts = ciphertext.split(':');
+        const tamperedTag = (parts[2][0] === 'a' ? 'b' : 'a') + parts[2].slice(1);
+        const tampered = [parts[0], parts[1], tamperedTag, parts[3]].join(':');
+        assert.throws(() => cryptoLib.decrypt(secret, tampered));
+
+        // Legacy AES-256-CTR payload constructed explicitly to confirm rotation compatibility
+        const legacyKey = crypto.createHash('sha256').update(String(secret)).digest('base64');
+        const iv = crypto.randomBytes(16);
+        const cipher = crypto.createCipheriv('aes-256-ctr', Buffer.from(legacyKey, 'base64'), iv);
+        const legacyEnc = Buffer.concat([cipher.update(JSON.stringify(payload)), cipher.final()]);
+        const legacyToken = `${iv.toString('hex')}:${legacyEnc.toString('hex')}`;
+        assert.deepEqual(cryptoLib.decrypt(secret, legacyToken), payload);
+    });
+});

@@ -203,9 +203,7 @@ module.exports = function (app) {
         );
 
         return fsExtra
-            .removeAsync(function () {
-                return _getTopicFileDir(topic.id);
-            })
+            .removeAsync(_getTopicFileDir(topic.id))
             .catch(function () {
                 logger.warn('Failed to clean up temporary Topic files', destinationDir);
             });
@@ -459,7 +457,7 @@ module.exports = function (app) {
                     user: user,
                     vote: vote,
                     signingTime: `${moment(signingTime).format('YYYY-MM-DD HH:mm')}`,
-                    voteOptions: voteOptions.map((voteOption) => '<b>' + getSignatureOptionValue(voteOption.value) + '</b>').join(', ')
+                    voteOptions: voteOptions.map((voteOption) => '<b>' + util.escapeHtml(String(getSignatureOptionValue(voteOption.value) || '')) + '</b>').join(', ')
                 });
 
                 templateStream
@@ -1043,14 +1041,18 @@ module.exports = function (app) {
                 }
                 const percentage = ((row.voteCount / totalVotes) * 100);
 
+                const numericPercentage = Number(percentage);
+                const safePercentage = Number.isFinite(numericPercentage) ? numericPercentage : 0;
+                const safeVoteCount = Number(row.voteCount) || 0;
+
                 rows += `
                 <div class="graph_item">
-                    <div class="graph_bar ${activeClass}" style="width: ${percentage}%;" >
+                    <div class="graph_bar ${activeClass}" style="width: ${safePercentage}%;" >
                     </div>
                     <div class="grap_item_info">
-                        <span class="bold">${row.voteCount}</span>
+                        <span class="bold">${safeVoteCount}</span>
                         <span>•</span>
-                        <span>${row.value}</span>
+                        <span>${util.escapeHtml(String(row.value || ''))}</span>
                     </div>
                 </div>
                 `;
@@ -1224,8 +1226,10 @@ module.exports = function (app) {
                 logger.error('Failed to generate final BDOC', err);
 
                 // Clean up zip file that was created as it may be corrupted, best effort removing the file
-                fs.unlink(finalContainerPath);
-                fs.unlink(finalZipPath);
+                await Promise.all([
+                    fsExtra.remove(finalContainerPath).catch(() => {}),
+                    fsExtra.remove(finalZipPath).catch(() => {})
+                ]);
 
                 throw err;
             }

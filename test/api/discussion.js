@@ -1600,8 +1600,13 @@ if (_isMainTestFile) suite('Users', function () {
                     suiteSetup(async function () {
                         userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
                         userModerator = await userLib.createUser(agentModerator, emailModerator, null, null);
-                        await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
+                        const userReporter = await userLib.createUserAndLogin(agentReporter, emailReporter, null, null);
                         topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                        await models.TopicMemberUser.create({
+                            topicId: topic.id,
+                            userId: userReporter.id,
+                            level: models.TopicMemberUser.LEVELS.read
+                        });
 
                         partner = await Partner.create({
                             website: 'notimportant',
