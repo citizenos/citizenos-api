@@ -1011,4 +1011,63 @@ suite('Security Audit Regression (Phase 6)', function () {
         const legacyToken = `${iv.toString('hex')}:${legacyEnc.toString('hex')}`;
         assert.deepEqual(cryptoLib.decrypt(secret, legacyToken), payload);
     });
+
+    test('Smart-ID authentication uses random challenge hashes and rotating verification codes', async function () {
+        const smartIdUtils = require('smart-id-rest/dist/utils');
+        const emptySha256 = crypto.createHash('sha256').update('').digest('hex');
+
+        const h1 = smartIdUtils.createHash();
+        const h2 = smartIdUtils.createHash();
+        const h3 = smartIdUtils.createHash('');
+        assert.match(h1, /^[0-9a-f]{64}$/);
+        assert.match(h2, /^[0-9a-f]{64}$/);
+        assert.match(h3, /^[0-9a-f]{64}$/);
+        assert.notEqual(h1, emptySha256);
+        assert.notEqual(h2, emptySha256);
+        assert.notEqual(h3, emptySha256);
+        assert.equal(new Set([h1, h2, h3]).size, 3);
+
+        // Explicit non-empty input must still hash deterministically
+        assert.equal(
+            smartIdUtils.createHash('hello'),
+            crypto.createHash('sha256').update('hello').digest('hex')
+        );
+
+        const smartId = app.get('smartId');
+        assert.isDefined(smartId);
+
+        const emptySha256Base64 = Buffer.from(emptySha256, 'hex').toString('base64');
+        const sentHashes = [];
+        const challengeIds = [];
+        const origPost = smartId.client.post.bind(smartId.client);
+
+        smartId.client.post = async function (_path, body) {
+            sentHashes.push(body.hash);
+            return { data: { sessionID: uuid.v4() } };
+        };
+
+        try {
+            for (let i = 0; i < 5; i++) {
+                const res = await request(app)
+                    .post('/api/auth/smartid/init')
+                    .send({ pid: '38001010001', countryCode: 'EE' })
+                    .expect(200);
+
+                const challengeID = res.body.data.challengeID;
+                assert.match(challengeID, /^\d{4}$/);
+                const sentHash = sentHashes[sentHashes.length - 1];
+                assert.isString(sentHash);
+                assert.isAbove(sentHash.length, 0);
+                assert.notEqual(sentHash, emptySha256Base64);
+                const expectedCode = await smartIdUtils.getVerificationCode(sentHash, 'base64');
+                assert.equal(challengeID, expectedCode);
+                challengeIds.push(challengeID);
+            }
+        } finally {
+            smartId.client.post = origPost;
+        }
+
+        assert.equal(new Set(sentHashes).size, 5);
+        assert.isAbove(new Set(challengeIds).size, 1);
+    });
 });
