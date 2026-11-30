@@ -248,6 +248,21 @@ app.set('webEid', require('./libs/webEid')(app));
 
 //Config smartId
 if (config.services?.smartId) {
+    // Workaround for smart-id-rest@2.0.1 where createHash() hashes '' when called without input (fixed challengeID 7974)
+    const smartIdUtils = require('smart-id-rest/dist/utils');
+    if (smartIdUtils && typeof smartIdUtils.createHash === 'function' && !smartIdUtils.createHash.__cosPatched) {
+        const origCreateHash = smartIdUtils.createHash;
+        const patchedCreateHash = function (input, hashType = 'sha256') {
+            const hasInput = input !== undefined && input !== null && String(input).length > 0;
+            const effectiveInput = hasInput
+                ? input
+                : app.get('crypto').randomBytes(32).toString('hex');
+            return origCreateHash(effectiveInput, hashType);
+        };
+        patchedCreateHash.__cosPatched = true;
+        smartIdUtils.createHash = patchedCreateHash;
+    }
+
     const smartId = require('smart-id-rest')();
     smartId.init({
         hostname: config.services.smartId.hostname,
