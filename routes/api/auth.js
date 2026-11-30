@@ -905,7 +905,7 @@ module.exports = function (app) {
 
     app.get('/api/auth/id/init', rateLimiter(50), async function (req, res, next) {
         try {
-            const nonce = await webEid.issueNonce(res);
+            const nonce = await webEid.issueNonce(req, res);
 
             return res.ok({
                 nonce
