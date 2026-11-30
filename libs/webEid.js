@@ -102,8 +102,8 @@ const verifyChallengeSignature = function ({ pem, origin, nonce, algorithm, sign
         throw createValidationError('ID-card certificate is expired or not yet valid.');
     }
 
-    const originHash = crypto.createHash('sha256').update(origin, 'utf8').digest();
-    const nonceHash = crypto.createHash('sha256').update(nonce, 'utf8').digest();
+    const originHash = crypto.createHash(algSpec.hash).update(origin, 'utf8').digest();
+    const nonceHash = crypto.createHash(algSpec.hash).update(nonce, 'utf8').digest();
     const tbs = Buffer.concat([originHash, nonceHash]);
 
     const keyOptions = { key: x509.publicKey };
@@ -136,7 +136,11 @@ module.exports = function (app) {
     const redisCache = app.get('redisCache');
     const validator = require('mobiil-id-rest/dist/validator');
 
-    const issueNonce = async function (res) {
+    const issueNonce = async function (req, res) {
+        if (!res && req && typeof req.cookie === 'function') {
+            res = req;
+            req = null;
+        }
         const nonce = crypto.randomBytes(32).toString('base64');
 
         if (redisCache && redisCache.setWebEidNonce) {
@@ -149,9 +153,14 @@ module.exports = function (app) {
             { expiresIn: `${NONCE_TTL_SECONDS}s`, algorithm: config.session.algorithm }
         );
 
-        const cookieOptions = Object.assign({}, config.session.cookie, {
-            maxAge: NONCE_MAX_AGE_MS
-        });
+        const cookieOptions = Object.assign(
+            {},
+            config.session.cookie,
+            {
+                maxAge: NONCE_MAX_AGE_MS,
+                secure: Boolean((config.session.cookie && config.session.cookie.secure) || (req && req.secure))
+            }
+        );
         delete cookieOptions.domain;
 
         res.cookie(NONCE_COOKIE_NAME, nonceJwt, cookieOptions);
@@ -175,7 +184,12 @@ module.exports = function (app) {
                 throw createValidationError('Invalid or expired Web-eID challenge cookie.');
             }
             if (res && res.clearCookie) {
-                res.clearCookie(NONCE_COOKIE_NAME, { path: config.session.cookie.path });
+                const clearOptions = Object.assign({}, config.session.cookie, {
+                    secure: Boolean((config.session.cookie && config.session.cookie.secure) || (req && req.secure))
+                });
+                delete clearOptions.maxAge;
+                delete clearOptions.domain;
+                res.clearCookie(NONCE_COOKIE_NAME, clearOptions);
             }
         } else if (authToken && typeof authToken.nonce === 'string') {
             nonce = authToken.nonce;
@@ -253,6 +267,7 @@ module.exports = function (app) {
         issueNonce,
         verifyWebEidAuthToken,
         verifyHeaderCert,
-        verifyCertAndExtractInfo
+        verifyCertAndExtractInfo,
+        verifyChallengeSignature
     };
 };
