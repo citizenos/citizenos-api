@@ -4,6 +4,10 @@ const chai = require('chai');
 const assert = chai.assert;
 const request = require('supertest');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
 const uuid = require('uuid');
 
 const app = require('../../app');
@@ -18,6 +22,7 @@ const util = app.get('util');
 const ssrf = app.get('ssrf');
 const cosUpload = app.get('cosUpload');
 const jwt = app.get('jwt');
+const webEid = app.get('webEid');
 
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
@@ -110,6 +115,73 @@ suite('Security Audit Regression (Phase 6)', function () {
                 algorithm: 'RS256'
             })
             .expect(400);
+    });
+
+    test('SEC-01b: Web-eID /id/init sets Secure on HTTPS and verifies ES384 with SHA-384(origin)||SHA-384(nonce)', async function () {
+        const httpsRes = await request(app)
+            .get('/api/auth/id/init')
+            .set('X-Forwarded-Proto', 'https')
+            .expect(200);
+        const httpsCookies = httpsRes.headers['set-cookie'] || [];
+        assert.isTrue(
+            httpsCookies.some((c) => c.startsWith('cos.idNonce=') && c.includes('; Secure')),
+            'cos.idNonce cookie must include Secure attribute over HTTPS'
+        );
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webeid-es384-'));
+        try {
+            const keyPath = path.join(tmpDir, 'key.pem');
+            const certPath = path.join(tmpDir, 'cert.pem');
+            execFileSync('openssl', [
+                'req', '-x509', '-newkey', 'ec',
+                '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                '-nodes', '-keyout', keyPath, '-out', certPath,
+                '-days', '1', '-subj', '/CN=Web-eID Test'
+            ], { stdio: 'ignore' });
+
+            const keyPem = fs.readFileSync(keyPath, 'utf8');
+            const certPem = fs.readFileSync(certPath, 'utf8');
+            const origin = 'https://app.citizenos.com';
+            const nonce = 'test-es384-nonce-123';
+
+            const tbs384 = Buffer.concat([
+                crypto.createHash('sha384').update(origin, 'utf8').digest(),
+                crypto.createHash('sha384').update(nonce, 'utf8').digest()
+            ]);
+            const sig384 = crypto.sign('sha384', tbs384, { key: keyPem, dsaEncoding: 'ieee-p1363' }).toString('base64');
+
+            webEid.verifyChallengeSignature({
+                pem: certPem,
+                origin,
+                nonce,
+                algorithm: 'ES384',
+                signature: sig384
+            });
+
+            const tbs256 = Buffer.concat([
+                crypto.createHash('sha256').update(origin, 'utf8').digest(),
+                crypto.createHash('sha256').update(nonce, 'utf8').digest()
+            ]);
+            const sig256 = crypto.sign('sha384', tbs256, { key: keyPem, dsaEncoding: 'ieee-p1363' }).toString('base64');
+
+            let rejected = false;
+            try {
+                webEid.verifyChallengeSignature({
+                    pem: certPem,
+                    origin,
+                    nonce,
+                    algorithm: 'ES384',
+                    signature: sig256
+                });
+            } catch (err) {
+                rejected = true;
+                assert.equal(err.name, 'ValidationError');
+                assert.equal(err.message, 'Invalid Web-eID signature.');
+            }
+            assert.isTrue(rejected, 'ES384 signature computed over SHA-256 inner hashes must be rejected');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 
     test('SEC-02 & SEC-11: Activity feed safely neutralizes SQLi / non-UUID sourcePartnerId and prevents OR feed leak', async function () {
