@@ -111,7 +111,8 @@ module.exports = function (app) {
                 };
             } else if (certificate) {
                 signingMethod = Vote.SIGNING_METHODS.idCard;
-                await mobileId.validateCert(certificate, 'hex');
+                const issuers = config.services?.signature?.certificates?.issuers || config.services?.mobileId?.issuers || config.services?.smartId?.issuers;
+                await require('mobiil-id-rest/dist/validator').validateCert(certificate, issuers, 'hex');
                 certificateInfo = {
                     certificate: certificate,
                     format: 'der'
