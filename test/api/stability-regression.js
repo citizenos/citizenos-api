@@ -16,14 +16,21 @@ const userLib = require('./lib/user')(app);
 
 const CosHtmlToDocx = require('../../libs/cosHtmlToDocx');
 
+const cosErrorHandler = require('../../libs/middleware/error');
+
 const Topic = models.Topic;
 const TopicMemberUser = models.TopicMemberUser;
+const TopicMemberGroup = models.TopicMemberGroup;
+const TopicJoin = models.TopicJoin;
+const Group = models.Group;
+const GroupMemberUser = models.GroupMemberUser;
+const User = models.User;
 const Ideation = models.Ideation;
 const TopicIdeation = models.TopicIdeation;
 const Discussion = models.Discussion;
 const TopicDiscussion = models.TopicDiscussion;
 
-suite('Stability Regression (Group 2)', function () {
+suite('Stability Regression (Group 2 & Group 5)', function () {
     let originalSyncTopicWithPad;
 
     suiteSetup(async function () {
@@ -281,5 +288,212 @@ suite('Stability Regression (Group 2)', function () {
         assert.notEqual(sl1.storePrefix, sl2.storePrefix);
         assert.strictEqual(sl1.skipSuccessfulRequests, false);
         assert.strictEqual(sl2.skipSuccessfulRequests, true);
+    });
+
+    test('STB-07: PostgreSQL triggers keep Topics.memberCount synced across user, group overlap, and soft-delete mutations', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const user2 = await userLib.createUserAndLogin(request.agent(app));
+        const user3 = await userLib.createUserAndLogin(request.agent(app));
+
+        const topic = await Topic.create({
+            title: 'Trigger MemberCount Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({
+            topicId: topic.id,
+            userId: owner.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+        await topic.reload();
+        assert.equal(topic.memberCount, 1);
+
+        await TopicMemberUser.create({
+            topicId: topic.id,
+            userId: user2.id,
+            level: TopicMemberUser.LEVELS.read
+        });
+        await topic.reload();
+        assert.equal(topic.memberCount, 2);
+
+        const group = await Group.create({
+            name: 'Sync Trigger Group ' + uuid.v4().slice(0, 8),
+            creatorId: owner.id
+        });
+        await GroupMemberUser.create({
+            groupId: group.id,
+            userId: user2.id,
+            level: GroupMemberUser.LEVELS.read
+        });
+        await GroupMemberUser.create({
+            groupId: group.id,
+            userId: user3.id,
+            level: GroupMemberUser.LEVELS.read
+        });
+        await TopicMemberGroup.create({
+            topicId: topic.id,
+            groupId: group.id,
+            level: TopicMemberGroup.LEVELS.read
+        });
+        await topic.reload();
+        assert.equal(topic.memberCount, 3, 'Overlapping user2 should not be double-counted');
+
+        await TopicMemberUser.destroy({
+            where: { topicId: topic.id, userId: user2.id },
+            force: true
+        });
+        await topic.reload();
+        assert.equal(topic.memberCount, 3, 'user2 still belongs via group membership');
+
+        await group.destroy();
+        await topic.reload();
+        assert.equal(topic.memberCount, 1, 'Soft-deleting group removes group members from Topics.memberCount');
+    });
+
+    test('STB-08: authTokenParser caches 0 sentinel when passwordChangedAt is null and avoids repeated DB lookups', async function () {
+        const agent = request.agent(app);
+        const user = await userLib.createUserAndLogin(agent);
+        const redisCache = app.get('redisCache') || app.get('redis');
+
+        // Clear any stale cache key for this user so the first request populates sentinel 0
+        if (redisCache?.client?.isOpen) {
+            await redisCache.client.del('user:pwchanged:' + user.id);
+        }
+
+        let findByPkCount = 0;
+        const originalFindByPk = User.findByPk.bind(User);
+        User.findByPk = async function (id, ...rest) {
+            if (id === user.id) {
+                findByPkCount++;
+            }
+            return originalFindByPk(id, ...rest);
+        };
+
+        try {
+            await agent.get('/api/users/self').expect(200);
+            const firstHitCount = findByPkCount;
+            assert.equal(firstHitCount, 1);
+
+            const cachedVal = await redisCache.getPasswordChangedAt(user.id);
+            assert.strictEqual(cachedVal, 0);
+
+            await agent.get('/api/users/self').expect(200);
+            assert.equal(findByPkCount, firstHitCount, 'Second request must hit Redis 0 sentinel without querying Postgres');
+
+            // Password change timestamp later than token iat revokes session immediately
+            await redisCache.setPasswordChangedAt(user.id, Date.now() + 60000);
+            await agent.get('/api/users/self').expect(401);
+        } finally {
+            User.findByPk = originalFindByPk;
+        }
+    });
+
+    test('STB-09: cosErrorHandler delegates when headersSent=true and respects err.statusCode', function () {
+        let nextCalledWith = null;
+        const err = Object.assign(new Error('Upstream conflict'), { statusCode: 409 });
+
+        cosErrorHandler(
+            err,
+            { app, method: 'GET', path: '/test', accepts: () => true, is: () => false },
+            { headersSent: true },
+            (forwarded) => { nextCalledWith = forwarded; }
+        );
+        assert.strictEqual(nextCalledWith, err);
+
+        let sentStatus = null;
+        let sentPayload = null;
+        cosErrorHandler(
+            err,
+            { app, method: 'GET', path: '/test', accepts: () => true, is: () => false },
+            {
+                headersSent: false,
+                status: (code) => {
+                    sentStatus = code;
+                    return {
+                        json: (body) => { sentPayload = body; },
+                        send: (body) => { sentPayload = body; }
+                    };
+                }
+            },
+            () => {}
+        );
+        assert.equal(sentStatus, 409);
+        assert.equal(sentPayload.status.message, 'Upstream conflict');
+    });
+
+    test('STB-10: User.language anchored regex, /api/newsletter validation, and per-email linkedData isolation', async function () {
+        let languageInvalid = false;
+        try {
+            await User.build({ name: 'Invalid Lang User', language: '../a' }).validate();
+        } catch (err) {
+            languageInvalid = true;
+            assert.include(err.message, 'Validation is on language failed');
+        }
+        assert.isTrue(languageInvalid, 'User.language must reject traversal-like values');
+
+        const apiKey = app.get('config').api.key;
+        await request(app)
+            .post('/api/newsletter')
+            .set('x-api-key', apiKey)
+            .send({ letterName: '../../etc/passwd' })
+            .expect(400);
+
+        const emailClient = app.get('emailClient');
+        const emailLib = app.get('email');
+        const originalSendString = emailClient.sendString;
+        const capturedLinkedData = [];
+
+        emailClient.sendString = async function (_body, options) {
+            capturedLinkedData.push(options.linkedData);
+            return {};
+        };
+
+        try {
+            await Promise.all([
+                emailLib.sendHelpRequest({ email: 'help@example.com', description: 'Help' }),
+                emailLib.sendFeedback({ message: 'Great', userId: 'u1' })
+            ]);
+            assert.equal(capturedLinkedData.length, 2);
+            assert.notStrictEqual(capturedLinkedData[0], capturedLinkedData[1]);
+        } finally {
+            emailClient.sendString = originalSendString;
+        }
+    });
+
+    test('STB-11: DELETE topic member enforces topic.status===closed guard via array row destructuring', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const memberAgent = request.agent(app);
+        const member = await userLib.createUserAndLogin(memberAgent);
+
+        const topic = await Topic.create({
+            title: 'Closed Topic Member Delete Guard',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.closed,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({
+            topicId: topic.id,
+            userId: owner.id,
+            level: TopicMemberUser.LEVELS.admin
+        });
+        await TopicMemberUser.create({
+            topicId: topic.id,
+            userId: member.id,
+            level: TopicMemberUser.LEVELS.read
+        });
+
+        await ownerAgent
+            .delete(`/api/users/${owner.id}/topics/${topic.id}/members/users/${member.id}`)
+            .expect(403);
+
+        await memberAgent
+            .delete(`/api/users/${member.id}/topics/${topic.id}/members/users/${member.id}`)
+            .expect(200);
     });
 });

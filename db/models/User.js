@@ -56,7 +56,7 @@ module.exports = function (sequelize, DataTypes) {
                 comment: 'Language code.',
                 defaultValue: 'en',
                 validate: {
-                    is: /[a-z]{2}/i
+                    is: /^[a-z]{2}(-[a-z]{2})?$/i
                 },
                 set: function (val) {
                     if (!val) {

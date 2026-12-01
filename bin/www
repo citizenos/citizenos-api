@@ -19,12 +19,70 @@ const serverHttp = http.createServer(app).listen(process.env.PORT || 3002, host,
 });
 
 // Run SSL for dev env to enable digital signing
+let serverHttps = null;
 if (app.get('env') === 'development') {
     const options = {
         key: fs.readFileSync('./config/certs/dev.api.citizenos.com.key'),
         cert: fs.readFileSync('./config/certs/dev.api.citizenos.com.crt')
     };
-    const serverHttps = https.createServer(options, app).listen(process.env.PORT_SSL || 3003, host, function () {
+    serverHttps = https.createServer(options, app).listen(process.env.PORT_SSL || 3003, host, function () {
         logger.debug('Express HTTPS server listening on port ' + serverHttps.address().port);
     });
 }
+
+const closeHttpServer = (srv) => new Promise((resolve) => {
+    if (!srv || !srv.listening) {
+        return resolve();
+    }
+    srv.close(() => resolve());
+});
+
+let isShuttingDown = false;
+const shutdown = async (signal) => {
+    if (isShuttingDown) {
+        return;
+    }
+    isShuttingDown = true;
+    logger.info(`Received ${signal}, starting graceful shutdown`);
+
+    const forceExitTimer = setTimeout(() => {
+        logger.error('Graceful shutdown timed out, forcing exit');
+        process.exit(1);
+    }, 10000);
+    forceExitTimer.unref();
+
+    try {
+        const cronTasks = app.get('cronTasks') || [];
+        for (const task of cronTasks) {
+            if (task && typeof task.stop === 'function') {
+                task.stop();
+            }
+        }
+
+        await Promise.all([
+            closeHttpServer(serverHttp),
+            closeHttpServer(serverHttps)
+        ]);
+
+        const redis = app.get('redis');
+        if (redis && typeof redis.close === 'function') {
+            await redis.close();
+        }
+
+        const sequelize = app.get('models')?.sequelize;
+        if (sequelize && typeof sequelize.close === 'function') {
+            await sequelize.close();
+        }
+
+        clearTimeout(forceExitTimer);
+        logger.info('Graceful shutdown complete');
+        process.exit(0);
+    } catch (err) {
+        logger.error('Error during graceful shutdown', err);
+        clearTimeout(forceExitTimer);
+        process.exit(1);
+    }
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

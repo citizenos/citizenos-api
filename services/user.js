@@ -122,7 +122,9 @@ module.exports = function (app) {
                         const resolvedBase = path.resolve(baseFolder);
                         const fileTarget = path.resolve(resolvedBase, path.basename(currentImageURL.pathname));
                         if (fileTarget.startsWith(resolvedBase + path.sep)) {
-                            fs.unlinkSync(fileTarget);
+                            await fs.promises.unlink(fileTarget).catch((err) => {
+                                if (err.code !== 'ENOENT') throw err;
+                            });
                         }
                     }
                 } catch (e) {

@@ -78,6 +78,7 @@ jobs:
           FORCE_DB_SYNC: '0'
           NODE_TLS_REJECT_UNAUTHORIZED: '0'
           DATABASE_URL: postgres://citizenos:citizenos@127.0.0.1:5432/citizenos_test
+          DATABASE_OPTIONS: '{"dialectOptions":{"ssl":false},"logging":false}'
           REDIS_URL: redis://127.0.0.1:6379
           NODE_CONFIG: '{"db":{"options":{"dialectOptions":{"ssl":false}}},"session":{"cookie":{"secure":false,"sameSite":"lax"}},"email":{"provider":{"name":"noop"}}}'
         run: |

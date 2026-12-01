@@ -140,8 +140,10 @@ module.exports = function (app) {
                     const appDir = path.resolve(__dirname, '../../../public/uploads/groups');
                     const baseFolder = path.resolve(config.storage.baseFolder || appDir);
                     const filePath = path.resolve(baseFolder, path.basename(currentImageURL.pathname));
-                    if (filePath.startsWith(baseFolder + path.sep) && currentImageURL.pathname.indexOf(`/groups/${groupId}/`) > -1 && fs.existsSync(filePath)) {
-                        fs.unlinkSync(filePath);
+                    if (filePath.startsWith(baseFolder + path.sep) && currentImageURL.pathname.indexOf(`/groups/${groupId}/`) > -1) {
+                        await fs.promises.unlink(filePath).catch((err) => {
+                            if (err.code !== 'ENOENT') throw err;
+                        });
                     }
                 }
             } catch (err) {

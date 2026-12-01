@@ -2,6 +2,7 @@
 -- PostgreSQL database dump
 --
 
+
 -- Dumped from database version 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
 -- Dumped by pg_dump version 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
 
@@ -441,6 +442,41 @@ CREATE FUNCTION public.get_user_accessible_topics(user_id uuid) RETURNS TABLE("t
 
 
 --
+-- Name: recalculate_topic_member_count(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.recalculate_topic_member_count(p_topic_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+            BEGIN
+                IF p_topic_id IS NULL THEN
+                    RETURN;
+                END IF;
+                UPDATE "Topics" t
+                SET "memberCount" = (
+                    SELECT COUNT(DISTINCT member_id)::integer
+                    FROM (
+                        SELECT tmu."userId" AS member_id
+                        FROM "TopicMemberUsers" tmu
+                        WHERE tmu."topicId" = p_topic_id
+                          AND tmu."deletedAt" IS NULL
+                        UNION
+                        SELECT gmu."userId" AS member_id
+                        FROM "TopicMemberGroups" tmg
+                        JOIN "GroupMemberUsers" gmu ON gmu."groupId" = tmg."groupId"
+                        JOIN "Groups" g ON g.id = tmg."groupId"
+                        WHERE tmg."topicId" = p_topic_id
+                          AND tmg."deletedAt" IS NULL
+                          AND gmu."deletedAt" IS NULL
+                          AND g."deletedAt" IS NULL
+                    ) members
+                )
+                WHERE t.id = p_topic_id;
+            END;
+            $$;
+
+
+--
 -- Name: refresh_user_access_mvs(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -478,6 +514,64 @@ CREATE FUNCTION public.refresh_user_activities_summary() RETURNS trigger
             BEGIN
                 REFRESH MATERIALIZED VIEW CONCURRENTLY user_activities_summary;
                 RETURN NULL;
+            END;
+            $$;
+
+
+--
+-- Name: trg_sync_topic_member_count_by_group(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.trg_sync_topic_member_count_by_group() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+            DECLARE
+                v_group_id uuid;
+                rec RECORD;
+            BEGIN
+                IF TG_TABLE_NAME = 'Groups' THEN
+                    v_group_id := COALESCE(NEW.id, OLD.id);
+                ELSE
+                    v_group_id := COALESCE(NEW."groupId", OLD."groupId");
+                END IF;
+
+                IF v_group_id IS NULL THEN
+                    RETURN COALESCE(NEW, OLD);
+                END IF;
+
+                FOR rec IN
+                    SELECT DISTINCT "topicId"
+                    FROM "TopicMemberGroups"
+                    WHERE "groupId" = v_group_id
+                      AND "deletedAt" IS NULL
+                LOOP
+                    PERFORM public.recalculate_topic_member_count(rec."topicId");
+                END LOOP;
+
+                RETURN COALESCE(NEW, OLD);
+            END;
+            $$;
+
+
+--
+-- Name: trg_sync_topic_member_count_by_topic(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.trg_sync_topic_member_count_by_topic() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+            BEGIN
+                IF TG_OP = 'DELETE' THEN
+                    PERFORM public.recalculate_topic_member_count(OLD."topicId");
+                    RETURN OLD;
+                END IF;
+
+                IF TG_OP = 'UPDATE' AND OLD."topicId" IS DISTINCT FROM NEW."topicId" THEN
+                    PERFORM public.recalculate_topic_member_count(OLD."topicId");
+                END IF;
+
+                PERFORM public.recalculate_topic_member_count(NEW."topicId");
+                RETURN NEW;
             END;
             $$;
 
@@ -3474,10 +3568,143 @@ CREATE INDEX activities_user_ids ON public."Activities" USING gin ("userIds");
 
 
 --
+-- Name: idx_discussion_comments_comment_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_discussion_comments_comment_id ON public."DiscussionComments" USING btree ("commentId");
+
+
+--
+-- Name: idx_group_favourites_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_group_favourites_user_id ON public."GroupFavourites" USING btree ("userId");
+
+
+--
+-- Name: idx_group_invite_users_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_group_invite_users_group_id ON public."GroupInviteUsers" USING btree ("groupId");
+
+
+--
+-- Name: idx_group_invite_users_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_group_invite_users_user_id ON public."GroupInviteUsers" USING btree ("userId");
+
+
+--
+-- Name: idx_group_member_users_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_group_member_users_group_id ON public."GroupMemberUsers" USING btree ("groupId");
+
+
+--
+-- Name: idx_idea_comments_comment_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_idea_comments_comment_id ON public."IdeaComments" USING btree ("commentId");
+
+
+--
+-- Name: idx_ideas_ideation_status_deleted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_ideas_ideation_status_deleted ON public."Ideas" USING btree ("ideationId", status, "deletedAt");
+
+
+--
+-- Name: idx_requests_group_topic; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_requests_group_topic ON public."Requests" USING btree ("groupId", "topicId");
+
+
+--
+-- Name: idx_token_revocations_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_token_revocations_expires_at ON public."TokenRevocations" USING btree ("expiresAt");
+
+
+--
+-- Name: idx_topic_discussions_discussion_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_discussions_discussion_id ON public."TopicDiscussions" USING btree ("discussionId");
+
+
+--
+-- Name: idx_topic_events_topic_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_events_topic_id ON public."TopicEvents" USING btree ("topicId");
+
+
+--
+-- Name: idx_topic_favourites_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_favourites_user_id ON public."TopicFavourites" USING btree ("userId");
+
+
+--
+-- Name: idx_topic_ideations_ideation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_ideations_ideation_id ON public."TopicIdeations" USING btree ("ideationId");
+
+
+--
+-- Name: idx_topic_invite_users_topic_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_invite_users_topic_id ON public."TopicInviteUsers" USING btree ("topicId");
+
+
+--
+-- Name: idx_topic_invite_users_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_invite_users_user_id ON public."TopicInviteUsers" USING btree ("userId");
+
+
+--
+-- Name: idx_topic_pins_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_pins_user_id ON public."TopicPins" USING btree ("userId");
+
+
+--
+-- Name: idx_topic_votes_vote_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_topic_votes_vote_id ON public."TopicVotes" USING btree ("voteId");
+
+
+--
 -- Name: idx_user_activity_views_user_partner; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_user_activity_views_user_partner ON public.user_activity_views USING btree ("userId", "sourcePartnerId");
+
+
+--
+-- Name: idx_vote_options_vote_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_vote_options_vote_id ON public."VoteOptions" USING btree ("voteId");
+
+
+--
+-- Name: idx_votes_pending_reminder; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_votes_pending_reminder ON public."Votes" USING btree ("reminderTime") WHERE ("reminderSent" IS NULL);
 
 
 --
@@ -3569,6 +3796,34 @@ CREATE INDEX vote_lists_vote_id ON public."VoteLists" USING btree ("voteId");
 --
 
 CREATE INDEX vote_lists_vote_id_deleted_at ON public."VoteLists" USING btree ("voteId", "deletedAt");
+
+
+--
+-- Name: GroupMemberUsers trg_group_member_users_member_count; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_group_member_users_member_count AFTER INSERT OR DELETE OR UPDATE OF "deletedAt", "groupId" ON public."GroupMemberUsers" FOR EACH ROW EXECUTE FUNCTION public.trg_sync_topic_member_count_by_group();
+
+
+--
+-- Name: Groups trg_groups_member_count; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_groups_member_count AFTER DELETE OR UPDATE OF "deletedAt" ON public."Groups" FOR EACH ROW EXECUTE FUNCTION public.trg_sync_topic_member_count_by_group();
+
+
+--
+-- Name: TopicMemberGroups trg_topic_member_groups_member_count; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_topic_member_groups_member_count AFTER INSERT OR DELETE OR UPDATE OF "deletedAt", "topicId" ON public."TopicMemberGroups" FOR EACH ROW EXECUTE FUNCTION public.trg_sync_topic_member_count_by_topic();
+
+
+--
+-- Name: TopicMemberUsers trg_topic_member_users_member_count; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_topic_member_users_member_count AFTER INSERT OR DELETE OR UPDATE OF "deletedAt", "topicId" ON public."TopicMemberUsers" FOR EACH ROW EXECUTE FUNCTION public.trg_sync_topic_member_count_by_topic();
 
 
 --
@@ -4327,6 +4582,7 @@ ALTER TABLE ONLY public."VoteUserContainers"
 -- PostgreSQL database dump complete
 --
 
+
 COPY public."SequelizeMeta" (name) FROM stdin;
 20181213213857-create-topic-favourite.js
 20190131123024-alter-topic-title-limit.js
@@ -4391,4 +4647,5 @@ COPY public."SequelizeMeta" (name) FROM stdin;
 20240417120002-refresh-user-activities-summary.js
 20260529120000-denormalize-topic-counts-and-activity.js
 20261128120000-security-user-password-and-changed-at.js
+20261201120000-add-indexes-and-membercount-triggers.js
 \.
