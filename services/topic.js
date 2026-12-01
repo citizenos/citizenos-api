@@ -756,6 +756,7 @@ module.exports = function (app) {
                             SELECT
                                 ti."topicId",
                                 ti."ideationId",
+                                i."question",
                                 i."createdAt",
                                 i."deadline",
                                 i."creatorId"
@@ -1063,6 +1064,7 @@ module.exports = function (app) {
                         SELECT
                             ti."topicId",
                             ti."ideationId",
+                            i."question",
                             i."createdAt",
                             i."deadline",
                             i."creatorId",
@@ -1580,7 +1582,7 @@ module.exports = function (app) {
             if (orderBy) {
                 switch (orderBy) {
                     case 'membersCount':
-                        orderSql += ` muc.count ${order} `;
+                        orderSql += ` t."memberCount" ${order} `;
                         break;
                     case 'created':
                         orderSql += ` t."createdAt" ${order} `;
@@ -1707,6 +1709,7 @@ module.exports = function (app) {
                         SELECT
                             ti."topicId",
                             ti."ideationId",
+                            i."question",
                             i."createdAt",
                             i."deadline",
                             i."creatorId",

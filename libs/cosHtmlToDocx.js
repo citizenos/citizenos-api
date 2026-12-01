@@ -400,7 +400,10 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     };
 
     const _isFontSizeElement = (element) => {
-        return element.attribs && element.attribs.class && element.attribs.class.match(/font-size/g);
+        return Boolean(
+            (element.attribs?.class && element.attribs.class.match(/font-size/g))
+            || (element.attribs?.style && element.attribs.style.match(/font-size/i))
+        );
     };
 
     const _isFootNoteElement = (element) => {
@@ -421,29 +424,33 @@ function CosHtmlToDocx(html, title, intro, resPath) {
 
     const _handleAlignAttributes = (element, attribs) => {
         if (_isAlignmentElement(element)) {
-            let alignment = element.attribs.class.match(/(?:text-align:)([a-zA-Z]*)?/i);
+            const classMatch = element.attribs?.class?.match(/(?:text-align:)([a-zA-Z]*)/i);
+            let alignment = classMatch ? classMatch[1] : null;
             ['left', 'center', 'right'].forEach((align) => {
-                if (element.attribs.class && element.attribs.class.indexOf(align) > -1) {
+                if (element.attribs?.class && element.attribs.class.indexOf(align) > -1) {
                     alignment = align;
                 }
             });
 
-            if (!alignment && element.attribs.style) {
-                alignment = element.attribs.style.match(/(?:text-align:)([a-zA-Z]*)?/i);
-                if (alignment.length) {
-                    alignment = alignment[1];
+            if (!alignment && element.attribs?.style) {
+                const styleMatch = element.attribs.style.match(/(?:text-align:\s*)([a-zA-Z]+)/i);
+                if (styleMatch && styleMatch[1]) {
+                    alignment = styleMatch[1];
                 }
             }
-            attribs.alignment = AlignmentType[alignment.toUpperCase()]
+            if (typeof alignment === 'string' && AlignmentType[alignment.toUpperCase()]) {
+                attribs.alignment = AlignmentType[alignment.toUpperCase()];
+            }
         }
     };
 
     const _getElementFontSizeFromStyle = (element) => {
-        let size = element.attribs.class.match(/(?:font-size:)([0-9]*)?/i);
-        if (size[1]) {
-            size = (Math.round(size[1] * 0.75 * 2) / 2).toFixed(1); // pixels to pts
+        const sizeMatch = element.attribs?.class?.match(/(?:font-size:)([0-9]*)/i)
+            || element.attribs?.style?.match(/(?:font-size:\s*)([0-9]+)/i);
+        if (sizeMatch && sizeMatch[1]) {
+            const pts = (Math.round(sizeMatch[1] * 0.75 * 2) / 2).toFixed(1); // pixels to pts
 
-            return size * 2; // pts to half pts
+            return pts * 2; // pts to half pts
         }
     };
 
@@ -493,10 +500,9 @@ function CosHtmlToDocx(html, title, intro, resPath) {
             }
 
             return dimensions;
-        } catch (err) {
-            console.log('ERROR', err);
-            console.log(path);
-            fs.unlink(path);
+        } catch {
+            fs.unlink(path, () => {});
+            return null;
         }
 
     };
@@ -511,22 +517,24 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         _handleListElementAttributes(item, attributes);
 
         if (_isElement(item, 'img')) {
-            const path = await getImageFile(item.attribs.src, resPath);
+            const path = item.attribs?.src ? await getImageFile(item.attribs.src, resPath) : null;
             if (path) {
                 const imagesize = scaleImage(path);
-                const image = {
-                    children: [
-                        new ImageRun({
-                            data: fs.readFileSync(path),
-                            transformation: {
-                                width: imagesize.width,
-                                height: imagesize.height,
-                            },
-                        })
-                    ]
-                };
+                if (imagesize && imagesize.width && imagesize.height) {
+                    const image = {
+                        children: [
+                            new ImageRun({
+                                data: fs.readFileSync(path),
+                                transformation: {
+                                    width: imagesize.width,
+                                    height: imagesize.height,
+                                },
+                            })
+                        ]
+                    };
 
-                finalParagraphs.push(new Paragraph(image));
+                    finalParagraphs.push(new Paragraph(image));
+                }
             }
 
             return null;
@@ -714,14 +722,18 @@ function CosHtmlToDocx(html, title, intro, resPath) {
                 if (err) {
                     return reject(err);
                 }
-                await _handleParserResult(result);
-                params.sections = [{ children: finalParagraphs }];
+                try {
+                    await _handleParserResult(result);
+                    params.sections = [{ children: finalParagraphs }];
 
-                const finalDoc = new Document(params);
-                const b64string = await Packer.toBase64String(finalDoc);
-                const buffer = Buffer.from(b64string, 'base64');
+                    const finalDoc = new Document(params);
+                    const b64string = await Packer.toBase64String(finalDoc);
+                    const buffer = Buffer.from(b64string, 'base64');
 
-                return resolve(buffer);
+                    return resolve(buffer);
+                } catch (handlerErr) {
+                    return reject(handlerErr);
+                }
             });
             const parser = new htmlparser.Parser(handler);
             parser.parseComplete(processHtml);

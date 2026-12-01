@@ -554,8 +554,8 @@ module.exports = function (app) {
                     const memberGroupActivities = [];
                     const results = await Promise.allSettled(findOrCreateTopicMemberGroups);
                     results.forEach((inspection) => {
-                        const member = inspection.value[0];
                         if (inspection.status === 'fulfilled') {
+                            const member = inspection.value[0];
                             const exists = excisitingMembers.find((item) => {
                                 return item.groupId === member.groupId
                             });
@@ -580,7 +580,7 @@ module.exports = function (app) {
                                 memberGroupActivities.push(addActivity);
                             }
                         } else {
-                            logger.error('Adding Group failed', inspection.reason());
+                            logger.error('Adding Group failed', inspection.reason);
                         }
                     });
                     await Promise.all(memberGroupActivities);

@@ -1215,61 +1215,73 @@ module.exports = function (app) {
                     });
                 });
 
-                const connectionManager = db.connectionManager;
-                const connection = await connectionManager.getConnection();
-
                 if (type === 'bdoc') {
                     logger.debug('_generateFinalContainer', 'Adding User votes to final BDOC');
 
                     logger.debug('_generateFinalContainer', 'Run query stream for User vote containers');
 
-                    await new Promise(function (resolve, reject) {
-                        const query = new QueryStream(`
-                            SELECT
-                                container,
-                                "PID"
-                            FROM "VoteUserContainers"
-                            WHERE "voteId" = $1
-                            ORDER BY "updatedAt" DESC
-                            ;`,
-                            [voteId]
-                        );
-                        const stream = connection.query(query);
+                    const connectionManager = db.connectionManager;
+                    const connection = await connectionManager.getConnection();
+                    let released = false;
+                    const release = () => {
+                        if (!released) {
+                            released = true;
+                            connectionManager.releaseConnection(connection);
+                        }
+                    };
 
-                        stream.on('data', function (data) {
-                            logger.debug('_generateFinalContainer', 'Add data', data.container.length);
+                    try {
+                        await new Promise(function (resolve, reject) {
+                            const query = new QueryStream(`
+                                SELECT
+                                    container,
+                                    "PID"
+                                FROM "VoteUserContainers"
+                                WHERE "voteId" = $1
+                                ORDER BY "updatedAt" DESC
+                                ;`,
+                                [voteId]
+                            );
+                            const stream = connection.query(query);
 
-                            const pid = data.PID;
-                            const userbdocContainer = data.container;
+                            stream.on('data', function (data) {
+                                logger.debug('_generateFinalContainer', 'Add data', data.container.length);
 
-                            finalContainer.append(userbdocContainer, {
-                                name: USER_BDOC_FILE.name.replace(':pid', pid),
-                                mimeType: USER_BDOC_FILE.mimeType
+                                const pid = data.PID;
+                                const userbdocContainer = data.container;
+
+                                finalContainer.append(userbdocContainer, {
+                                    name: USER_BDOC_FILE.name.replace(':pid', pid),
+                                    mimeType: USER_BDOC_FILE.mimeType
+                                });
+                            });
+
+                            finalContainerFileStream.on('error', function (err) {
+                                logger.error('_generateFinalContainer', 'Adding files to final BDOC FAILED', err);
+                                release();
+
+                                return reject(err);
+                            });
+
+                            stream.on('error', function (err) {
+                                release();
+
+                                logger.error('_generateFinalContainer', 'Reading PG query stream failed', err);
+
+                                return reject(err);
+                            });
+
+                            stream.on('end', function () {
+                                release();
+
+                                logger.debug('_generateFinalContainer', 'Adding files to final BDOC ENDED');
+
+                                return resolve();
                             });
                         });
-
-                        finalContainerFileStream.on('error', function (err) {
-                            logger.error('_generateFinalContainer', 'Adding files to final BDOC FAILED', err);
-
-                            return reject(err);
-                        });
-
-                        stream.on('error', function (err) {
-                            connectionManager.releaseConnection(connection);
-
-                            logger.error('_generateFinalContainer', 'Reading PG query stream failed', err);
-
-                            return reject(err);
-                        });
-
-                        stream.on('end', function () {
-                            connectionManager.releaseConnection(connection);
-
-                            logger.debug('_generateFinalContainer', 'Adding files to final BDOC ENDED');
-
-                            return resolve();
-                        });
-                    });
+                    } finally {
+                        release();
+                    }
                 }
 
                 logger.debug('_generateFinalContainer', 'Generating vote CSV');

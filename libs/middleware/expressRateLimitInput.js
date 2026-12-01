@@ -11,21 +11,25 @@ function ExpressRateLimitInput(app) {
     const util = app.get('util') || require('../util');
     let client;
     if (config.rateLimit && config.rateLimit.storageType === 'redis') {
-        const redisConf = getRedisClientConfig(config);
-        client = createClient(redisConf);
+        const sharedRedis = app.get('redis');
+        if (sharedRedis && sharedRedis.client) {
+            client = sharedRedis.client;
+        } else {
+            const redisConf = getRedisClientConfig(config);
+            client = createClient(redisConf);
 
-        client.on('error', err => logger.error('Redis Client Error', err))
-        client.on('end', () => {
-            logger.log('Redis connection ended');
-        });
+            client.on('error', err => logger.error('Redis Client Error', err));
+            client.on('end', () => {
+                logger.log('Redis connection ended');
+            });
 
-        client.connect().then(() => {
-            const pingInterval = setInterval(() => {
-                client.ping().catch(err => logger.error('Redis PING failed', err));
-            }, 30 * 1000);
-            pingInterval.unref();
-        });
-
+            client.connect().then(() => {
+                const pingInterval = setInterval(() => {
+                    client.ping().catch(err => logger.error('Redis PING failed', err));
+                }, 30 * 1000);
+                pingInterval.unref();
+            }).catch(err => logger.error('Redis connect failed', err));
+        }
     }
     /**
      * Express Rate Limit Input middleware - rate limiting middleware for doing rate limiting based on input.

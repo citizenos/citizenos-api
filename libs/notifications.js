@@ -1,4 +1,4 @@
-'use strinct'
+'use strict';
 
 
 module.exports = function (app) {
@@ -49,17 +49,16 @@ module.exports = function (app) {
             values.userName = data.actor.name;
             if (!data.actor.name) {
                 const actor = await User.findOne({ where: { id: data.actor.id } });
-                values.userName = actor.name;
+                values.userName = actor?.name;
             }
         }
         Object.values(data).forEach((value) => {
-            if (typeof value === 'object') {
-                values.userName2 = value.userName || value[0]?.userName;
-                if (value['@type'] === 'User') {
-                    return values.userName2 = value.name
-                } else if (Array.isArray(value) && value[0]['@type'] === 'User') {
-                    values.userName2 = value[0].name;
-                }
+            if (!value || typeof value !== 'object') return;
+            values.userName2 = value.userName || value[0]?.userName;
+            if (value['@type'] === 'User') {
+                return values.userName2 = value.name;
+            } else if (Array.isArray(value) && value.length > 0 && value[0] && typeof value[0] === 'object' && value[0]['@type'] === 'User') {
+                values.userName2 = value[0].name;
             }
         });
     };
@@ -70,7 +69,7 @@ module.exports = function (app) {
         if (['Topic', 'VoteFinalContainer'].indexOf(data['@type']) > -1) {
             return data.title;
         }
-        if (data.object['@type'] === 'Topic') {
+        if (data.object && data.object['@type'] === 'Topic') {
             return data.object.title;
         }
         const title = data?.topicTitle || target?.title || target?.topicTitle || origin?.title || origin?.topicTitle;
@@ -83,11 +82,11 @@ module.exports = function (app) {
             attributes: ['title']
         });
 
-        return topic.title;
+        return topic?.title;
     };
 
     const getActivityDescription = function (dataobject, data) {
-        if (dataobject['@type'] === 'Comment' || dataobject.text) {
+        if (dataobject && (dataobject['@type'] === 'Comment' || dataobject.text)) {
             return dataobject.text;
         }
         if (data.target && data.target['@type'] === 'Comment') {
@@ -98,11 +97,12 @@ module.exports = function (app) {
     const getActivityGroupName = function (data) {
         let groupName = null;
         Object.values(data).forEach((value) => {
+            if (!value || typeof value !== 'object') return;
             if (value.groupName) {
                 groupName = value.groupName;
             } else if (value['@type'] === 'Group') {
                 groupName = value.name;
-            } else if (Array.isArray(value) && value[0]['@type'] === 'Group') {
+            } else if (Array.isArray(value) && value.length > 0 && value[0] && typeof value[0] === 'object' && value[0]['@type'] === 'Group') {
                 groupName = value[0].name;
             }
         });
@@ -110,13 +110,13 @@ module.exports = function (app) {
     };
 
     const getActivityAttachmentName = function (dataobject) {
-        if (dataobject['@type'] === 'Attachment' || dataobject.name) {
+        if (dataobject && (dataobject['@type'] === 'Attachment' || dataobject.name)) {
             return dataobject.name;
         }
     };
 
     const getAactivityUserConnectionName = function (dataobject) {
-        if (dataobject['@type'] === 'UserConnection') {
+        if (dataobject && dataobject['@type'] === 'UserConnection') {
             return 'NOTIFICATION_USERCONNECTION_CONNECTION_NAME_:connectionId'
                 .replace(':connectionId', dataobject.connectionId)
                 .toUpperCase();
@@ -197,13 +197,13 @@ module.exports = function (app) {
                     if (previousValue === 0 || previousValue) {
                         previousValueKey = `NOTIFICATIONS.NOTIFICATION_COMMENTVOTE_FIELD_VALUE_${values[previousValue]}`;
                     }
-                    if (newValue === 0 || previousValue) {
+                    if (newValue === 0 || newValue) {
                         newValueKey = `NOTIFICATIONS.NOTIFICATION_COMMENTVOTE_FIELD_VALUE_${values[newValue]}`;
                     }
                 }
 
-                if (originType === 'Comment') {
-                    newValueKey = `NOTIFICATION_COMMENT_FIELD_${fieldName.toUpperCase()}_${newValue.toUpperCase()}`
+                if (originType === 'Comment' && newValue) {
+                    newValueKey = `NOTIFICATION_COMMENT_FIELD_${fieldName.toUpperCase()}_${String(newValue).toUpperCase()}`
                 }
             }
             activity.values.groupItems = activity.values.groupItems || {};
@@ -422,17 +422,23 @@ module.exports = function (app) {
                     }
                 );
 
-            return users[0].users || [];
+            return users[0]?.users || [];
         } catch (err) {
-            console.log(err);
+            logger.error(err);
+            return [];
         }
     }
 
     const filterUsersBySettings = async (userIds, topicIds, groupIds, activityType) => {
         userIds = userIds.filter((item) => { return item.length > 0 });
         try {
-            if (!userIds.length || !topicIds?.length) return []; //add with group notifications  && !groupIds?.length)
-            let where = `usn."topicId" IN (:topicIds) `;
+            const hasTopics = Array.isArray(topicIds) && topicIds.length > 0;
+            const hasGroups = Array.isArray(groupIds) && groupIds.length > 0;
+            if (!userIds.length || (!hasTopics && !hasGroups)) return [];
+            const conditions = [];
+            if (hasTopics) conditions.push(`usn."topicId" IN (:topicIds)`);
+            if (hasGroups) conditions.push(`usn."groupId" IN (:groupIds)`);
+            const where = `(${conditions.join(' OR ')})`;
 
             const users = await db
                 .query(`
@@ -463,7 +469,8 @@ module.exports = function (app) {
 
             return users;
         } catch (err) {
-            console.log(err);
+            logger.error(err);
+            return [];
         }
     };
 
@@ -527,6 +534,7 @@ module.exports = function (app) {
         if (!activity.topicIds) activity.topicIds = [];
         if (!activity.groupIds) activity.groupIds = [];
         Object.values(activity.data).forEach((value) => {
+            if (!value || typeof value !== 'object') return;
             if (value.topicId) activity.topicIds.push(value.topicId);
             if (value.groupId) activity.groupIds.push(value.groupId);
             if (value['@type'] === 'Topic' && value.id) activity.topicIds.push(value.id);
@@ -536,38 +544,38 @@ module.exports = function (app) {
 
     const _getIdeationTopicIds = async (activity) => {
         const ideationTypes = ['Idea', 'Ideation', 'IdeaVote', 'TopicIdeation', 'IdeaComment'];
-            if (!activity.topicIds && (ideationTypes.indexOf(activity.data.object?.['@type']) > -1 || ideationTypes.indexOf(activity.data.target?.['@type']) > -1)) {
-                activity.topicIds = [];
-                let ideationId = null;
-                if (activity.data.object?.ideationId || activity.data.target?.ideationId) {
-                    ideationId = activity.data.object?.ideationId || activity.data.target?.ideationId;
-                } else if (activity.data.object?.['@type'] === 'Ideation') {
-                    ideationId = activity.data.object.id;
-                } else if (activity.data.target?.['@type'] === 'Ideation') {
-                    ideationId = activity.data.target.id;
-                }
+        if (!activity.topicIds?.length && (ideationTypes.indexOf(activity.data.object?.['@type']) > -1 || ideationTypes.indexOf(activity.data.target?.['@type']) > -1)) {
+            activity.topicIds = activity.topicIds || [];
+            let ideationId = null;
+            if (activity.data.object?.ideationId || activity.data.target?.ideationId) {
+                ideationId = activity.data.object?.ideationId || activity.data.target?.ideationId;
+            } else if (activity.data.object?.['@type'] === 'Ideation') {
+                ideationId = activity.data.object.id;
+            } else if (activity.data.target?.['@type'] === 'Ideation') {
+                ideationId = activity.data.target.id;
+            }
 
-                if (ideationId) {
-                    const topicIdeation = await models.TopicIdeation.findOne({
-                        where: {
-                            ideationId: ideationId
-                        },
-                        attributes: ['topicId']
-                    });
-                    if (topicIdeation?.topicId) {
-                        activity.topicIds.push(topicIdeation.topicId);
-                    }
+            if (ideationId) {
+                const topicIdeation = await models.TopicIdeation.findOne({
+                    where: {
+                        ideationId: ideationId
+                    },
+                    attributes: ['topicId']
+                });
+                if (topicIdeation?.topicId) {
+                    activity.topicIds.push(topicIdeation.topicId);
                 }
             }
-    }
+        }
+    };
 
     const _getDiscussionTopicIds = async (activity) => {
         const discussionTypes = ['Discussion', 'DiscussionComment', 'DiscussionVote'];
-        if (!activity.topicIds && (discussionTypes.indexOf(activity.data.object?.['@type']) > -1 || discussionTypes.indexOf(activity.data.target?.['@type']) > -1)) {
-            activity.topicIds = [];
+        if (!activity.topicIds?.length && (discussionTypes.indexOf(activity.data.object?.['@type']) > -1 || discussionTypes.indexOf(activity.data.target?.['@type']) > -1)) {
+            activity.topicIds = activity.topicIds || [];
             let discussionId = null;
             if (activity.data.object?.discussionId || activity.data.target?.discussionId) {
-                discussionId = activity.data.object?.ideationId || activity.data.target?.discussionId;
+                discussionId = activity.data.object?.discussionId || activity.data.target?.discussionId;
             } else if (activity.data.object?.['@type'] === 'Discussion') {
                 discussionId = activity.data.object.id;
             } else if (activity.data.target?.['@type'] === 'Discussion') {
@@ -586,13 +594,14 @@ module.exports = function (app) {
                 }
             }
         }
-    }
+    };
 
     const sendActivityNotifications = async (activity) => {
         try {
-            _getIdeationTopicIds(activity);
-            _getDiscussionTopicIds(activity);
-            if (!activity || ((['Accept', 'Join', 'Leave'].indexOf(activity.data.type) > -1 && activity.data.object && activity.data.object['@type'] !== 'Request'))) return;
+            if (!activity || !activity.data) return;
+            await _getIdeationTopicIds(activity);
+            await _getDiscussionTopicIds(activity);
+            if ((['Accept', 'Join', 'Leave'].indexOf(activity.data.type) > -1 && activity.data.object && activity.data.object['@type'] !== 'Request')) return;
             getRelatedItemIds(activity);
             const users = await getRelatedUsers(activity);
             if (!users?.length) return;

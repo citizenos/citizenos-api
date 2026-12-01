@@ -24,7 +24,7 @@ module.exports = function (app) {
       client.ping().catch((err) => logger.error("Redis PING failed", err));
     }, PING_INTERVAL_MS);
     pingInterval.unref();
-  });
+  }).catch((err) => logger.error("Redis connect failed", err));
 
   const {
     setResetPasswordToken,

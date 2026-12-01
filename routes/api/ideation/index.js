@@ -133,11 +133,24 @@ module.exports = function (app) {
             const ideationId = req.params.ideationId;
             const topicIdeation = await ideationService.verifyTopicIdeation(req.params.topicId, ideationId);
             if (!topicIdeation) return res.notFound();
+            const query = await ideationService.exportIdeas(ideationId);
             const connectionManager = db.connectionManager;
             const connection = await connectionManager.getConnection();
+            let released = false;
+            const release = () => {
+                if (!released) {
+                    released = true;
+                    connectionManager.releaseConnection(connection);
+                }
+            };
 
-            const query = await ideationService.exportIdeas(ideationId);
-            const stream = connection.query(query);
+            let stream;
+            try {
+                stream = connection.query(query);
+            } catch (queryErr) {
+                release();
+                throw queryErr;
+            }
 
             const csvStream = fastCsv.format({
                 headers: true,
@@ -164,13 +177,28 @@ module.exports = function (app) {
             stream.on('error', function (err) {
                 logger.error('Generating ideation CSV FAILED', err);
                 csvStream.end();
-                connectionManager.releaseConnection(connection);
+                release();
             });
 
             stream.on('end', function () {
                 logger.debug('Generating ideation CSV succeeded');
                 csvStream.end();
-                connectionManager.releaseConnection(connection);
+                release();
+            });
+
+            csvStream.on('error', function (err) {
+                logger.error('Ideation CSV formatting stream FAILED', err);
+                if (stream && typeof stream.destroy === 'function' && !stream.destroyed) {
+                    stream.destroy();
+                }
+                release();
+            });
+
+            res.on('close', function () {
+                if (stream && typeof stream.destroy === 'function' && !stream.destroyed) {
+                    stream.destroy();
+                }
+                release();
             });
 
             res.set('Content-disposition', `attachment; filename=Ideas export.csv`);

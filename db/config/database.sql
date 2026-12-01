@@ -2,8 +2,8 @@
 -- PostgreSQL database dump
 --
 
--- Dumped from database version 16.8 (Ubuntu 16.8-0ubuntu0.24.04.1)
--- Dumped by pg_dump version 16.8 (Ubuntu 16.8-0ubuntu0.24.04.1)
+-- Dumped from database version 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
+-- Dumped by pg_dump version 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -138,7 +138,8 @@ CREATE TYPE public."enum_IdeaReports_moderatedReasonType" AS ENUM (
     'spam',
     'hate',
     'netiquette',
-    'duplicate'
+    'duplicate',
+    'other'
 );
 
 
@@ -152,7 +153,8 @@ CREATE TYPE public."enum_IdeaReports_type" AS ENUM (
     'spam',
     'hate',
     'netiquette',
-    'duplicate'
+    'duplicate',
+    'other'
 );
 
 
@@ -363,6 +365,121 @@ CREATE TYPE public."enum_Votes_type" AS ENUM (
     'regular',
     'multiple'
 );
+
+
+--
+-- Name: get_user_accessible_groups(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.get_user_accessible_groups(user_id uuid) RETURNS TABLE("groupId" uuid)
+    LANGUAGE sql STABLE
+    AS $$
+        SELECT DISTINCT g.id
+        FROM "Groups" g
+        JOIN "GroupMemberUsers" gm ON (
+          gm."groupId" = g.id
+          AND gm."userId" = user_id
+          AND gm."deletedAt" IS NULL
+        )
+        WHERE g."deletedAt" IS NULL
+        UNION
+        SELECT id
+        FROM "Groups"
+        WHERE "creatorId" = user_id
+        AND "deletedAt" IS NULL;
+      $$;
+
+
+--
+-- Name: get_user_accessible_topics(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.get_user_accessible_topics(user_id uuid) RETURNS TABLE("topicId" uuid, "accessLevel" text)
+    LANGUAGE sql STABLE
+    AS $$
+        WITH user_topic_access AS (
+          SELECT
+            t.id as "topicId",
+            COALESCE(tmu.level::text, 'none') as "accessLevel"
+          FROM "Topics" t
+          LEFT JOIN "TopicMemberUsers" tmu ON (
+            tmu."topicId" = t.id
+            AND tmu."userId" = user_id
+            AND tmu."deletedAt" IS NULL
+          )
+          WHERE t.title IS NOT NULL
+          AND t."deletedAt" IS NULL
+        ),
+        group_topic_access AS (
+          SELECT
+            t.id as "topicId",
+            MAX(tmg.level::text) as "accessLevel"
+          FROM "Topics" t
+          JOIN "TopicMemberGroups" tmg ON tmg."topicId" = t.id
+          JOIN "GroupMemberUsers" gmu ON (
+            gmu."groupId" = tmg."groupId"
+            AND gmu."userId" = user_id
+            AND gmu."deletedAt" IS NULL
+          )
+          WHERE tmg."deletedAt" IS NULL
+          AND t.title IS NOT NULL
+          AND t."deletedAt" IS NULL
+          GROUP BY t.id
+        )
+        SELECT
+          "topicId",
+          GREATEST(uta."accessLevel", gta."accessLevel") as "accessLevel"
+        FROM user_topic_access uta
+        FULL OUTER JOIN group_topic_access gta USING ("topicId")
+        WHERE GREATEST(COALESCE(uta."accessLevel", 'none'), COALESCE(gta."accessLevel", 'none'))::"enum_TopicMemberUsers_level" > 'none'
+        UNION
+        SELECT id as "topicId", 'admin' as "accessLevel"
+        FROM "Topics"
+        WHERE "creatorId" = user_id
+        AND "deletedAt" IS NULL;
+      $$;
+
+
+--
+-- Name: refresh_user_access_mvs(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.refresh_user_access_mvs() RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+      BEGIN
+        REFRESH MATERIALIZED VIEW CONCURRENTLY user_accessible_topics_mv;
+        REFRESH MATERIALIZED VIEW CONCURRENTLY user_accessible_groups_mv;
+      END;
+      $$;
+
+
+--
+-- Name: refresh_user_access_mvs_trigger(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.refresh_user_access_mvs_trigger() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+      BEGIN
+        PERFORM refresh_user_access_mvs();
+        RETURN NULL;
+      END;
+      $$;
+
+
+--
+-- Name: refresh_user_activities_summary(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.refresh_user_activities_summary() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+            BEGIN
+                REFRESH MATERIALIZED VIEW CONCURRENTLY user_activities_summary;
+                RETURN NULL;
+            END;
+            $$;
 
 
 --
@@ -1569,19 +1686,6 @@ COMMENT ON COLUMN public."TokenRevocations"."expiresAt" IS 'Token expiration tim
 
 
 --
--- Name: TokenRevocations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public."TokenRevocations_id_seq"
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
 -- Name: TopicAttachments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2054,6 +2158,9 @@ CREATE TABLE public."Topics" (
     contact character varying(255),
     hashtag character varying(60) DEFAULT NULL::character varying,
     "authorIds" uuid[] DEFAULT ARRAY[]::uuid[],
+    "memberCount" integer DEFAULT 0 NOT NULL,
+    "commentCount" integer DEFAULT 0 NOT NULL,
+    "lastActivityAt" timestamp with time zone,
     "createdAt" timestamp with time zone NOT NULL,
     "updatedAt" timestamp with time zone NOT NULL,
     "deletedAt" timestamp with time zone
@@ -2323,7 +2430,8 @@ CREATE TABLE public."Users" (
     company character varying(255),
     language character varying(5) DEFAULT 'en'::character varying,
     email character varying(254),
-    password character varying(64),
+    password character varying(255),
+    "passwordChangedAt" timestamp with time zone,
     "passwordResetCode" uuid,
     "emailIsVerified" boolean DEFAULT false NOT NULL,
     "emailVerificationCode" uuid NOT NULL,
@@ -2373,6 +2481,13 @@ COMMENT ON COLUMN public."Users".email IS 'User registration email.';
 --
 
 COMMENT ON COLUMN public."Users".password IS 'Password hash. NULL if User was created on invitation OR with another method like ESTEID, FB, Google.';
+
+
+--
+-- Name: COLUMN "Users"."passwordChangedAt"; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public."Users"."passwordChangedAt" IS 'Timestamp of last password change for invalidating older session tokens.';
 
 
 --
@@ -2789,6 +2904,20 @@ COMMENT ON COLUMN public."Votes"."reminderTime" IS 'Time when reminder to vote w
 CREATE TABLE public.store (
     key character varying(100) NOT NULL,
     value text NOT NULL
+);
+
+
+--
+-- Name: user_activity_views; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_activity_views (
+    id uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    "lastViewedAt" timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    "sourcePartnerId" uuid,
+    "createdAt" timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
 
 
@@ -3294,6 +3423,22 @@ ALTER TABLE ONLY public.store
 
 
 --
+-- Name: user_activity_views user_activity_views_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_activity_views
+    ADD CONSTRAINT user_activity_views_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: user_activity_views user_activity_views_user_partner_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_activity_views
+    ADD CONSTRAINT user_activity_views_user_partner_unique UNIQUE ("userId", "sourcePartnerId");
+
+
+--
 -- Name: activities_actor_type_actor_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3326,6 +3471,13 @@ CREATE INDEX activities_topic_ids ON public."Activities" USING gin ("topicIds");
 --
 
 CREATE INDEX activities_user_ids ON public."Activities" USING gin ("userIds");
+
+
+--
+-- Name: idx_user_activity_views_user_partner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_user_activity_views_user_partner ON public.user_activity_views USING btree ("userId", "sourcePartnerId");
 
 
 --
@@ -3371,10 +3523,24 @@ CREATE INDEX topic_votes_topic_id ON public."TopicVotes" USING btree ("topicId")
 
 
 --
+-- Name: topics_last_activity_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX topics_last_activity_at ON public."Topics" USING btree ("lastActivityAt");
+
+
+--
 -- Name: topics_source_partner_id_source_partner_object_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX topics_source_partner_id_source_partner_object_id ON public."Topics" USING btree ("sourcePartnerId", "sourcePartnerObjectId");
+
+
+--
+-- Name: topics_status_visibility_deleted_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX topics_status_visibility_deleted_at ON public."Topics" USING btree (status, visibility, "deletedAt");
 
 
 --
@@ -4165,8 +4331,8 @@ COPY public."SequelizeMeta" (name) FROM stdin;
 20181213213857-create-topic-favourite.js
 20190131123024-alter-topic-title-limit.js
 20190529193321-topic-report.js
-20190616115724-alter-user-accpet-terms.js
 20190627132611-alter-partner-terms-link.js
+20190616115724-alter-user-accpet-terms.js
 20191119124917-create-topic-invite-user.js
 20191218091941-update-vote-option-max-value.js
 20200130121507-create-signature.js
@@ -4187,10 +4353,10 @@ COPY public."SequelizeMeta" (name) FROM stdin;
 20220203120245-users-password-comment.js
 20220228174313-duplicate-email-users-issue-234.js
 20220405120631-create-user-notification-settings.js
-20220520100104-add-vote-reminder.js
-20220808083309-alter_group.js
 20220816103332-alter-topic-invite-user.js
 20220816103355-alter-group-invite-user.js
+20220520100104-add-vote-reminder.js
+20220808083309-alter_group.js
 20231020153809-alter-group-add-location.js
 20231020154400-alter-topic-add-location.js
 20231025094913-alter-topic-add-intro.js
@@ -4201,16 +4367,28 @@ COPY public."SequelizeMeta" (name) FROM stdin;
 20240306104859-alter-vote-autoclose.js
 20240325115611-user-newsletter.js
 20240326102945-create-request.js
+20240702054643-alter-vote-container-files.js
 20240405170424-create-ideation.js
 20240618064610-create-discussion.js
-20240702054643-alter-vote-container-files.js
 20240829073146-argument-idea-attachments.js
 20250108215519-alter-ideation-disable-replies.js
 20250119150407-alter-ideation-allow-anonymous-ideas.js
+20250131193905-draft-ideas.js
 20250210180745-alter-ideation-add-template.js
 20250212225513-alter-ideation-add-demographic-config.js
 20250215165905-alter-ideaa-add-demographics-fields.js
-20250131193905-draft-ideas.js
 20250319122353-alter-reports-update-type.js
 20250416191841-alter-topic-reports-update-type.js
+20250415183735-alter-attachments-update-creator-id-relation.js
+20250424201337-alter-idea-reports-update-type.js
+20240320000000-optimize-activity-queries.js
+20250508230212-optimize-activity-queries.js
+20250508230213-update-user-activities-mv.js
+20250508230214-optimize-activity-queries.js
+20250508230215-optimize-activity-queries-2.js
+20240417120000-optimize-activity-queries.js
+20240417120001-add-unique-constraint-user-activity-views.js
+20240417120002-refresh-user-activities-summary.js
+20260529120000-denormalize-topic-counts-and-activity.js
+20261128120000-security-user-password-and-changed-at.js
 \.

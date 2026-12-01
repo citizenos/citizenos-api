@@ -49,10 +49,13 @@ app.set('redis', require('./libs/redis')(app));
 app.set('redisCache', app.get('redis'));
 
 const { getRateLimitStore, getSpeedLimitStore } = app.get('redis');
+let rateLimiterCounter = 0;
+let speedLimiterCounter = 0;
 
 const rateLimiter = function (allowedRequests, blockTime, skipSuccess) {
+    const prefix = `rl:${++rateLimiterCounter}:`;
     const limiter = rateLimit({
-        store: getRateLimitStore(),
+        store: getRateLimitStore(prefix),
         windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
         max: allowedRequests || 100,
         skipSuccessfulRequests: skipSuccess || false,
@@ -77,30 +80,39 @@ const rateLimiter = function (allowedRequests, blockTime, skipSuccess) {
         message: 'Too many requests'
     });
 
-    return function (req, res, next) {
+    const middleware = function (req, res, next) {
         if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
             return next();
         }
         return limiter(req, res, next);
     };
+    middleware.storePrefix = prefix;
+    return middleware;
 };
 
 const speedLimiter = function (allowedRequests, skipSuccess, blockTime, delay) {
-    if (app.get('env') === 'test') {
-        return function (req, res, next) {
-            return next();
-        }
-    }
-    return SlowDown.slowDown({
-        store: getSpeedLimitStore(),
+    const prefix = `sl:${++speedLimiterCounter}:`;
+    const resolvedSkipSuccess = skipSuccess ?? true;
+    const limiter = SlowDown.slowDown({
+        store: getSpeedLimitStore(prefix),
         windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
         delayAfter: allowedRequests || 15, // allow 15 requests per 15 minutes, then...
         delayMs: () => delay || 1000, // response time increases by default 1s per request
-        skipSuccessfulRequests: skipSuccess || true,
+        skipSuccessfulRequests: resolvedSkipSuccess,
         handler: (req) => {
             logger.warn('express-slow-down', 'RATE LIMIT HIT!', `${req.method} ${req.path}`, req.ip, req.rateLimit);
         }
-    })
+    });
+
+    const middleware = function (req, res, next) {
+        if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
+            return next();
+        }
+        return limiter(req, res, next);
+    };
+    middleware.storePrefix = prefix;
+    middleware.skipSuccessfulRequests = resolvedSkipSuccess;
+    return middleware;
 };
 
 app.set('rateLimiter', rateLimiter);
