@@ -919,7 +919,7 @@ module.exports = function (app) {
 
             }
 
-            csvStream.write(voteResult);
+            csvStream.write(util.sanitizeCsvRow(voteResult));
         });
 
         stream.on('error', function (err) {

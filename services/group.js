@@ -29,7 +29,7 @@ module.exports = function (app) {
                    WHEN gmu.level = 'admin' THEN gj.level
                    ELSE NULL
                    END as "join.level",`;
-            userLevelJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."userId"=:userId AND gmu."groupId" = g.id `;
+            userLevelJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."userId"=:userId AND gmu."groupId" = g.id AND gmu."deletedAt" IS NULL `;
         }
 
         // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL

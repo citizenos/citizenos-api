@@ -71,9 +71,14 @@ module.exports = function (app) {
             sortSql += ` tm.name ASC `;
         }
 
+        const escapedSearch = search ? search.replace(/[\\%_]/g, '\\$&') : null;
         let where = '';
-        if (search) {
-            where = ` WHERE tm.name ILIKE :search OR tm.email ILIKE :search `
+        if (escapedSearch) {
+            if (req.user?.moderator) {
+                where = ` WHERE tm.name ILIKE :search ESCAPE '\\' OR tm.email ILIKE :search ESCAPE '\\' `;
+            } else {
+                where = ` WHERE tm.name ILIKE :search ESCAPE '\\' `;
+            }
         }
 
         let dataForModeratorAndAdmin = '';
@@ -157,7 +162,7 @@ module.exports = function (app) {
                         replacements: {
                             topicId: req.params.topicId,
                             userId: req.user?.userId,
-                            search: '%' + search + '%',
+                            search: escapedSearch ? `%${escapedSearch}%` : undefined,
                             limit,
                             offset
                         },

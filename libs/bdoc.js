@@ -29,6 +29,15 @@ var Bdoc = function (writableStream) {
     this.manifestFileContents = this.manifestFileHeader;
 };
 
+const escapeXmlAttr = function (value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+};
+
 /**
  * Append a file
  *
@@ -44,8 +53,8 @@ Bdoc.prototype.append = function (input, data) {
 
     // Add file to manifest file contents
     this.manifestFileContents += this.manifestFileInfoTemplate
-        .replace('{{name}}', data.name)
-        .replace('{{mimeType}}', data.mimeType);
+        .replace('{{name}}', escapeXmlAttr(data.name))
+        .replace('{{mimeType}}', escapeXmlAttr(data.mimeType));
 
     this.archive.append(input, data);
 };

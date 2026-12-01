@@ -209,7 +209,11 @@ etherpadClient.checkTokenAsync()
         logger.info('Connected to Etherpad', etherpadClient.options.host, etherpadClient.options.port);
     })
     .catch(function (err) {
-        logger.error('Failed to connect to Etherpad. Error was: ' + err.message + '. Etherpad configuration is ' + JSON.stringify(etherpadClient.options));
+        logger.error('Failed to connect to Etherpad.', {
+            error: err.message,
+            host: etherpadClient.options.host,
+            port: etherpadClient.options.port
+        });
     });
 
 if (config.storage?.type.toLowerCase() === 's3') {

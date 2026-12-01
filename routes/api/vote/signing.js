@@ -18,6 +18,7 @@ module.exports = function (app) {
     app.post('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.voting]), async function (req, res, next) {
         try {
             const vote = await voteService.handleTopicVotePreconditions(req, res);
+            if (!vote || res.headersSent) return;
             if (vote.authType === Vote.AUTH_TYPES.soft) {
                 return voteService.handleTopicVoteSoft(vote, req, res, next);
             }
@@ -42,10 +43,19 @@ module.exports = function (app) {
      */
     app.post('/api/topics/:topicId/votes/:voteId', async function (req, res, next) {
         try {
-            const vote = await voteService.handleTopicVotePreconditions(req, res);
-            if (vote.Topics[0].visibility !== Topic.VISIBILITY.public) {
+            const topic = await Topic.findOne({
+                where: { id: req.params.topicId },
+                attributes: ['id', 'visibility', 'status']
+            });
+            if (!topic || topic.visibility !== Topic.VISIBILITY.public) {
                 return res.unauthorised();
             }
+            if (topic.status !== Topic.STATUSES.voting) {
+                return res.forbidden('Voting is not allowed in current topic status.');
+            }
+
+            const vote = await voteService.handleTopicVotePreconditions(req, res);
+            if (!vote || res.headersSent) return;
 
             if (vote.authType === Vote.AUTH_TYPES.soft) {
                 logger.warn('Un-authenticated Voting is not supported for Votes with authType === soft.');

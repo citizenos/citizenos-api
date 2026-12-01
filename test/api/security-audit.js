@@ -1411,4 +1411,344 @@ suite('Security Audit Regression (Phase 6)', function () {
         await tempAgent.delete(`/api/users/${tempUser.id}`).expect(200);
         await tempAgent.get('/api/users/self').expect(401);
     });
+
+    test('SEC-38: AES-GCM rejects truncated authTag and prevents 12-byte IV CTR downgrade', function () {
+        const secret = 'test-aes-gcm-secret-key';
+        const encrypted = cryptoLib.encrypt(secret, { ok: true });
+        assert.isTrue(encrypted.startsWith('gcm:'));
+        const parts = encrypted.split(':');
+        assert.equal(parts.length, 4);
+
+        const truncatedTagPayload = `${parts[0]}:${parts[1]}:${parts[2].slice(0, 8)}:${parts[3]}`;
+        assert.throws(() => cryptoLib.decrypt(secret, truncatedTagPayload), /Invalid authentication tag length/);
+
+        const downgradeAttempt = `${parts[1]}:${parts[3]}`;
+        assert.throws(() => cryptoLib.decrypt(secret, downgradeAttempt), /Invalid legacy IV length/);
+    });
+
+    test('SEC-39: Unauthenticated hard-auth vote enforces topic visibility and voting status', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+
+        const privateTopic = await Topic.create({
+            title: 'Private Hard Vote Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        const privVote = await Vote.create({
+            authType: Vote.AUTH_TYPES.hard,
+            endsAt: new Date(Date.now() + 86400 * 1000)
+        });
+        await TopicVote.create({ topicId: privateTopic.id, voteId: privVote.id });
+        const privOpt = await VoteOption.create({ voteId: privVote.id, value: 'Yes' });
+
+        await request(app)
+            .post(`/api/topics/${privateTopic.id}/votes/${privVote.id}`)
+            .send({ options: [{ optionId: privOpt.id }], certificate: 'deadbeef' })
+            .expect(401);
+
+        const closedPublicTopic = await Topic.create({
+            title: 'Closed Public Hard Vote Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.closed,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        const pubVote = await Vote.create({
+            authType: Vote.AUTH_TYPES.hard,
+            endsAt: new Date(Date.now() + 86400 * 1000)
+        });
+        await TopicVote.create({ topicId: closedPublicTopic.id, voteId: pubVote.id });
+        const pubOpt = await VoteOption.create({ voteId: pubVote.id, value: 'Yes' });
+
+        await request(app)
+            .post(`/api/topics/${closedPublicTopic.id}/votes/${pubVote.id}`)
+            .send({ options: [{ optionId: pubOpt.id }], certificate: 'deadbeef' })
+            .expect(403);
+    });
+
+    test('SEC-40: Public topic member search does not expose email oracle and escapes LIKE wildcards', async function () {
+        const ownerAgent = request.agent(app);
+        const memberAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const secretEmail = `secretoracle_${Date.now()}@example.com`;
+        const member = await userLib.createUserAndLogin(memberAgent, secretEmail);
+        await User.update({ name: 'Display Name Only' }, { where: { id: member.id } });
+
+        const topic = await Topic.create({
+            title: 'Oracle Check Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+        await TopicMemberUser.create({ topicId: topic.id, userId: member.id, level: TopicMemberUser.LEVELS.read });
+
+        const emailSearchRes = await request(app)
+            .get(`/api/topics/${topic.id}/members/users`)
+            .query({ search: 'secretoracle_' })
+            .expect(200);
+        assert.equal(emailSearchRes.body.data.countTotal, 0);
+
+        const wildcardSearchRes = await request(app)
+            .get(`/api/topics/${topic.id}/members/users`)
+            .query({ search: '%' })
+            .expect(200);
+        assert.equal(wildcardSearchRes.body.data.countTotal, 0);
+    });
+
+    test('SEC-41: Draft idea IDOR, participants leak, Attachment sessionId leak, and CSV admin guard', async function () {
+        const ownerAgent = request.agent(app);
+        const readerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const reader = await userLib.createUserAndLogin(readerAgent);
+
+        const topic = await Topic.create({
+            title: 'Ideation Privacy Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.ideation,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+        await TopicMemberUser.create({ topicId: topic.id, userId: reader.id, level: TopicMemberUser.LEVELS.read });
+
+        const ideation = await Ideation.create({
+            creatorId: owner.id,
+            question: 'How?',
+            allowAnonymous: true
+        });
+        await TopicIdeation.create({ topicId: topic.id, ideationId: ideation.id });
+
+        const draftIdea = await Idea.create({
+            ideationId: ideation.id,
+            authorId: owner.id,
+            statement: 'Secret Draft Idea',
+            description: 'Hidden draft body',
+            status: 'draft',
+            sessionId: 'sensitive-session-hash-123'
+        });
+
+        // Non-author cannot read draft idea by ID
+        await request(app)
+            .get(`/api/topics/${topic.id}/ideations/${ideation.id}/ideas/${draftIdea.id}`)
+            .expect(404);
+        await readerAgent
+            .get(`/api/users/${reader.id}/topics/${topic.id}/ideations/${ideation.id}/ideas/${draftIdea.id}`)
+            .expect(404);
+
+        // Participants must exclude authors who only have draft ideas
+        const ideationService = app.get('ideationService');
+        const participants = await ideationService.getParticipants(ideation.id);
+        assert.equal(participants.length, 0);
+
+        // Attachment.toJSON() must omit sessionId
+        const att = models.Attachment.build({
+            name: 'anon.pdf',
+            source: models.Attachment.SOURCES.upload,
+            link: 'https://files.example.com/anon.pdf',
+            sessionId: 'sensitive-session-hash-123'
+        });
+        assert.notProperty(att.toJSON(), 'sessionId');
+
+        // Non-admin read member cannot download demographics CSV
+        await readerAgent
+            .get(`/api/users/${reader.id}/topics/${topic.id}/ideations/${ideation.id}/download`)
+            .expect(403);
+    });
+
+    test('SEC-42: Cross-topic comment reply IDOR, revoked member comment edit, and partner report moderation blocked', async function () {
+        const ownerAgent = request.agent(app);
+        const memberAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const member = await userLib.createUserAndLogin(memberAgent);
+
+        const privateTopic = await Topic.create({
+            title: 'Private Source Comment Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        const privDisc = await Discussion.create({ creatorId: owner.id, question: 'Priv Q' });
+        await TopicDiscussion.create({ topicId: privateTopic.id, discussionId: privDisc.id });
+        const foreignComment = await Comment.create({
+            type: Comment.TYPES.pro,
+            subject: 'Priv Subject',
+            text: 'Priv Text',
+            creatorId: owner.id
+        });
+        await models.DiscussionComment.create({ discussionId: privDisc.id, commentId: foreignComment.id });
+
+        const targetTopic = await Topic.create({
+            title: 'Target Comment Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: targetTopic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+        const targetMemberRow = await TopicMemberUser.create({ topicId: targetTopic.id, userId: member.id, level: TopicMemberUser.LEVELS.read });
+        const targetDisc = await Discussion.create({ creatorId: owner.id, question: 'Target Q' });
+        await TopicDiscussion.create({ topicId: targetTopic.id, discussionId: targetDisc.id });
+
+        // Cross-topic reply attempt must fail with 404
+        await ownerAgent
+            .post(`/api/users/${owner.id}/topics/${targetTopic.id}/discussions/${targetDisc.id}/comments`)
+            .send({
+                type: Comment.TYPES.reply,
+                text: 'Cross-topic reply',
+                parentId: foreignComment.id,
+                parentVersion: 0
+            })
+            .expect(404);
+
+        // Member creates a comment while topic is inProgress & private
+        const privateEditableTopic = await Topic.create({
+            title: 'Revoked Edit Topic',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: privateEditableTopic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+        const revokedMemberRow = await TopicMemberUser.create({ topicId: privateEditableTopic.id, userId: member.id, level: TopicMemberUser.LEVELS.read });
+        const editDisc = await Discussion.create({ creatorId: owner.id, question: 'Edit Q' });
+        await TopicDiscussion.create({ topicId: privateEditableTopic.id, discussionId: editDisc.id });
+        const memberComment = await Comment.create({
+            type: Comment.TYPES.pro,
+            subject: 'Original Subject',
+            text: 'Original Text',
+            creatorId: member.id
+        });
+        await models.DiscussionComment.create({ discussionId: editDisc.id, commentId: memberComment.id });
+
+        // Revoke membership and verify PUT edit is blocked (403)
+        await targetMemberRow.destroy();
+        await revokedMemberRow.destroy();
+        await memberAgent
+            .put(`/api/users/${member.id}/topics/${privateEditableTopic.id}/discussions/${editDisc.id}/comments/${memberComment.id}`)
+            .send({ subject: 'Tampered', text: 'Edited after removal' })
+            .expect(403);
+
+        // Partner-scoped JWT cannot moderate topic reports even if user is a Moderator
+        await models.Moderator.create({ userId: owner.id });
+        const report = await models.TopicReport.create({
+            topicId: targetTopic.id,
+            creatorId: member.id,
+            creatorIp: '127.0.0.1',
+            type: 'spam',
+            text: 'Report body'
+        });
+        const partnerJwt = jwt.sign(
+            { userId: owner.id, scope: 'partner', partnerId: uuid.v4(), tokenId: uuid.v4() },
+            config.session.privateKey,
+            { algorithm: config.session.algorithm, expiresIn: 60 }
+        );
+        await request(app)
+            .post(`/api/topics/${targetTopic.id}/reports/${report.id}/moderate`)
+            .set('Authorization', `Bearer ${partnerJwt}`)
+            .send({ type: 'spam', text: 'Moderation reason' })
+            .expect(401);
+    });
+
+    test('SEC-43: cosJwt sets default exp, graph.html escapes title, Bdoc XML-escapes manifest, CSV formula sanitized', function () {
+        const cosJwt = app.get('cosJwt');
+        const restrictedToken = cosJwt.getTokenRestrictedUse({ ok: true }, 'GET /api/test');
+        const decodedRestricted = jwt.decode(restrictedToken);
+        assert.isNumber(decodedRestricted.exp);
+
+        const graphTemplate = fs.readFileSync(path.join(__dirname, '../../views/bdoc/results_graph.html'), 'utf8');
+        assert.notInclude(graphTemplate, '{{{title}}}');
+        assert.include(graphTemplate, '{{title}}');
+
+        const Bdoc = app.get('Bdoc');
+        const tmpBdoc = path.join(os.tmpdir(), `bdoc-xml-${Date.now()}.bdoc`);
+        const ws = fs.createWriteStream(tmpBdoc);
+        const bdoc = new Bdoc(ws);
+        bdoc.append(Buffer.from('test'), { name: 'a"b<c>&\'.txt', mimeType: 'text/plain' });
+        bdoc.finalize();
+        return new Promise((resolve, reject) => {
+            ws.on('close', () => {
+                try {
+                    const AdmZip = require('adm-zip');
+                    const zip = new AdmZip(tmpBdoc);
+                    const manifest = zip.readAsText('META-INF/manifest.xml');
+                    assert.include(manifest, 'manifest:full-path="a&quot;b&lt;c&gt;&amp;&#39;.txt"');
+                    assert.equal(util.sanitizeCsvCell('=CMD()'), "'=CMD()");
+                    assert.equal(util.sanitizeCsvCell('+1+2'), "'+1+2");
+                    assert.equal(util.sanitizeCsvCell('-1'), "'-1");
+                    assert.equal(util.sanitizeCsvCell('@SUM(A1)'), "'@SUM(A1)");
+                    assert.equal(util.sanitizeCsvCell('normal text'), 'normal text');
+                    resolve();
+                } catch (err) {
+                    reject(err);
+                } finally {
+                    fs.rmSync(tmpBdoc, { force: true });
+                }
+            });
+        });
+    });
+
+    test('SEC-44: External attachment URL validation, IPv6/S3 SSRF hardening, and log redaction', function () {
+        assert.isTrue(util.validateExternalAttachmentUrl('googledrive', 'https://drive.google.com/file/d/123'));
+        assert.isFalse(util.validateExternalAttachmentUrl('googledrive', 'https://evilgoogle.com/file'));
+        assert.isFalse(util.validateExternalAttachmentUrl('googledrive', 'javascript:alert(1)'));
+
+        assert.isTrue(util.isValidImageUrl('https://cdn.example.com/a.png'));
+        assert.isTrue(util.isValidImageUrl('/uploads/a.png'));
+        assert.isFalse(util.isValidImageUrl('javascript:alert(1)'));
+        assert.isFalse(util.isValidImageUrl('data:text/html,<script>alert(1)</script>'));
+
+        assert.isTrue(ssrf.isPrivateIp('0:0:0:0:0:0:0:0'));
+        assert.isTrue(ssrf.isPrivateIp('64:ff9b::127.0.0.1'));
+        assert.isTrue(ssrf.isPrivateIp('fc00::1'));
+        const allowedHosts = ssrf.getAllowedHosts({ storage: { bucket: 'my-bucket', region: 'eu-west-1' } });
+        assert.isFalse(allowedHosts.has('s3.amazonaws.com'));
+        assert.isFalse(allowedHosts.has('s3.eu-west-1.amazonaws.com'));
+        assert.isTrue(allowedHosts.has('my-bucket.s3.amazonaws.com'));
+
+        const redacted = util.maskLogData({ sessionID: 'abc', 'app.sid': 'xyz', cookie: 'secret', ok: 'visible' });
+        assert.equal(redacted.sessionID, '[REDACTED]');
+        assert.equal(redacted['app.sid'], '[REDACTED]');
+        assert.equal(redacted.cookie, '[REDACTED]');
+        assert.equal(redacted.ok, 'visible');
+    });
+
+    test('SEC-45: Soft-deleted group admin does not receive join.token and /api/invite/view validates IDs', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+
+        const group = await Group.create({
+            name: 'Deleted Admin Join Leak ' + uuid.v4(),
+            creatorId: owner.id,
+            visibility: Group.VISIBILITY.public
+        });
+        const memberRow = await GroupMemberUser.create({
+            groupId: group.id,
+            userId: owner.id,
+            level: GroupMemberUser.LEVELS.admin
+        });
+        await GroupJoin.create({ groupId: group.id, level: GroupMemberUser.LEVELS.read });
+
+        await memberRow.destroy();
+
+        const groupRes = await ownerAgent
+            .get(`/api/users/${owner.id}/groups/${group.id}`)
+            .expect(200);
+        assert.isNotOk(groupRes.body.data.join?.token);
+
+        const publicGroupRes = await ownerAgent
+            .get(`/api/groups/${group.id}`)
+            .expect(200);
+        assert.isNotOk(publicGroupRes.body.data.join?.token);
+
+        await request(app)
+            .get('/api/invite/view')
+            .query({ email: 'user@example.com', topicId: '../../evil' })
+            .expect(400);
+    });
 });

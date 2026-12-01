@@ -92,7 +92,7 @@ module.exports = function (app) {
                     await user.save({ fields });
                     inviteClaimed = true;
                 } else {
-                    const token = jwt.sign({ redirectSuccess }, config.session.privateKey, { algorithm: config.session.algorithm });
+                    const token = jwt.sign({ redirectSuccess }, config.session.privateKey, { algorithm: config.session.algorithm, expiresIn: '7d' });
                     await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
                     return res.ok(`Check your email ${email} to verify your account.`);
                 }
@@ -128,7 +128,7 @@ module.exports = function (app) {
                     redirectSuccess
                 };
 
-                const token = jwt.sign(tokenData, config.session.privateKey, { algorithm: config.session.algorithm });
+                const token = jwt.sign(tokenData, config.session.privateKey, { algorithm: config.session.algorithm, expiresIn: '7d' });
                 await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
                 return res.ok(`Check your email ${user.email} to verify your account.`);
             }
@@ -486,7 +486,7 @@ module.exports = function (app) {
     app.get('/api/auth/openid/cancel', function (req, res) {
         const stateCookieData = getStateCookie(req, COOKIE_NAME_OPENID_AUTH_STATE);
         if (!stateCookieData) {
-            logger.warn('Open ID authorization flow has not been started', req.path, req.cookies);
+            logger.warn('Open ID authorization flow has not been started', req.path);
 
             return res.badRequest('Open ID Authorization flow has not been started.');
         }

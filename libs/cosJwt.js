@@ -13,7 +13,8 @@ module.exports = function (app) {
     var jwt = app.get('jwt');
 
     var TOKEN_OPTIONS_SIGN_DEFAULTS = {
-        algorithm: config.session.algorithm
+        algorithm: config.session.algorithm,
+        expiresIn: '7d'
     };
 
     var TOKEN_OPTIONS_VERIFY_DEFAULTS = {

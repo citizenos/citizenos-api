@@ -69,7 +69,15 @@ module.exports = function (sequelize, DataTypes) {
             imageUrl: {
                 type: DataTypes.TEXT,
                 allowNull: true,
-                comment: 'Image for the idea'
+                comment: 'Image for the idea',
+                validate: {
+                    isSafeUrl(value) {
+                        const { isValidImageUrl } = require('../../libs/util');
+                        if (!isValidImageUrl(value)) {
+                            throw new Error('Invalid imageUrl scheme');
+                        }
+                    }
+                }
             },
             status: {
                 type: DataTypes.ENUM('draft', 'published'),

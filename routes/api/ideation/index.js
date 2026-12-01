@@ -1,6 +1,6 @@
 'use strict';
 
-const { capitalizeFirstLetter } = require('../../../libs/util');
+const { capitalizeFirstLetter, sanitizeCsvRow } = require('../../../libs/util');
 
 module.exports = function (app) {
     const logger = app.get('logger');
@@ -128,7 +128,7 @@ module.exports = function (app) {
     /**
      * Download Ideation Ideas
      */
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async (req, res, next) => {
         try {
             const ideationId = req.params.ideationId;
             const topicIdeation = await ideationService.verifyTopicIdeation(req.params.topicId, ideationId);
@@ -166,10 +166,10 @@ module.exports = function (app) {
                     [capitalizeFirstLetter(key)]: demographics[key]
                 }), {})
 
-                const csvData = {
+                const csvData = sanitizeCsvRow({
                     ...ideaResult,
                     ...parsedDemographics
-                };
+                });
 
                 csvStream.write(csvData);
             });

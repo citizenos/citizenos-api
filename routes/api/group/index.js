@@ -1006,7 +1006,7 @@ module.exports = function (app) {
             WHEN gf."groupId" = g.id THEN true
                 ELSE false
             END as "favourite", `;
-            memberJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."groupId" = g.id AND gmu."userId" = :userId
+            memberJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."groupId" = g.id AND gmu."userId" = :userId AND gmu."deletedAt" IS NULL
             LEFT JOIN "GroupFavourites" gf ON (gf."groupId" = g.id AND gf."userId" = :userId) `
             const favourite = req.query.favourite;
             if (favourite)

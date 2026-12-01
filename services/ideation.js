@@ -137,7 +137,7 @@ module.exports = function (app) {
                 count(i.id) as "ideasCount"
             FROM "Users" u
             JOIN "Ideas" i ON i."authorId" = u.id
-            WHERE i."ideationId" = :ideationId AND i."deletedAt" IS NULL
+            WHERE i."ideationId" = :ideationId AND i."deletedAt" IS NULL AND i.status = 'published'
             GROUP BY u.id
             ORDER BY u.name ASC
             ;
@@ -396,7 +396,12 @@ module.exports = function (app) {
      */
     const getIdeaById = async (ideaId, ideationId, userId = null, folderId = null, transaction = null, enrich = false, includeSessionId = false) => {
         let joinSql = ``;
-        let where = ` WHERE "Idea"."ideationId" = :ideationId AND "Idea".id = :ideaId`;
+        let where = ` WHERE "Idea"."ideationId" = :ideationId AND "Idea".id = :ideaId AND "Idea"."deletedAt" IS NULL`;
+        if (userId) {
+            where += ` AND ("Idea".status = 'published' OR "Idea"."authorId" = :userId)`;
+        } else {
+            where += ` AND "Idea".status = 'published'`;
+        }
         let returncolumns = ``;
         let groupBySql = ``;
 

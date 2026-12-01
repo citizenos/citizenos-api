@@ -793,15 +793,18 @@ module.exports = function (app) {
             });
 
         if (!vote) {
-            return res.notFound();
+            res.notFound();
+            return null;
         }
 
         if (vote.endsAt && new Date() > vote.endsAt) {
-            return res.badRequest('The Vote has ended.');
+            res.badRequest('The Vote has ended.');
+            return null;
         }
 
         if (!vote.VoteOptions.length) {
-            return res.badRequest('Invalid option');
+            res.badRequest('Invalid option');
+            return null;
         }
         const singleOptions = vote.VoteOptions.filter((option) => {
             const optVal = option.value.toLowerCase();
@@ -820,9 +823,10 @@ module.exports = function (app) {
         }
 
         if (!isSingelOption && (!voteOptions || !Array.isArray(voteOptions) || voteOptions.length > vote.maxChoices || voteOptions.length < vote.minChoices)) {
-            return res.badRequest('The options must be an array of minimum :minChoices and maximum :maxChoices options.'
+            res.badRequest('The options must be an array of minimum :minChoices and maximum :maxChoices options.'
                 .replace(':minChoices', vote.minChoices)
                 .replace(':maxChoices', vote.maxChoices));
+            return null;
         }
 
         return vote;
