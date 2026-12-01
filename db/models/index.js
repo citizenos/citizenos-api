@@ -15,7 +15,7 @@ if (typeof config.logging === 'string') {
 }
 log4js.configure(config.logging.log4js);
 const util = require('../../libs/util');
-const logger = util.wrapLogger(log4js.getLogger(process.env.NOTE_ENV));
+const logger = util.wrapLogger(log4js.getLogger(process.env.NODE_ENV));
 
 const defaultLoggingFunction = function (query) {
     logger.debug('DB', query);
