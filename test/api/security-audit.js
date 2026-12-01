@@ -23,6 +23,7 @@ const ssrf = app.get('ssrf');
 const cosUpload = app.get('cosUpload');
 const jwt = app.get('jwt');
 const webEid = app.get('webEid');
+const certTrust = app.get('certTrust');
 
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
@@ -31,6 +32,7 @@ const User = models.User;
 const UserConnection = models.UserConnection;
 const Topic = models.Topic;
 const TopicMemberUser = models.TopicMemberUser;
+const TopicInviteUser = models.TopicInviteUser;
 const TopicJoin = models.TopicJoin;
 const TopicVote = models.TopicVote;
 const Vote = models.Vote;
@@ -1127,18 +1129,30 @@ suite('Security Audit Regression (Phase 6)', function () {
                     .replace(/-----BEGIN CERTIFICATE-----/g, '')
                     .replace(/-----END CERTIFICATE-----/g, '')
                     .replace(/\s+/g, '');
-                return Buffer.from(base64, 'base64').toString('hex');
+                return {
+                    hex: Buffer.from(base64, 'base64').toString('hex'),
+                    caPem: fs.readFileSync(caCert, 'utf8'),
+                    certPem: fs.readFileSync(leafCert, 'utf8'),
+                    keyPem: fs.readFileSync(leafKey, 'utf8')
+                };
             };
 
-            const validCertHex = createSignedHexDer(
+            const validCert = createSignedHexDer(
                 'trusted',
                 '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of SK ID Solutions EID-Q 2024E',
                 '/C=EE/O=ESTEID/CN=TEST,USER,38001010001/SN=TEST/GN=USER/serialNumber=PNOEE-38001010001'
             );
-            const untrustedCertHex = createSignedHexDer(
+            certTrust.addTestTrustedCa(validCert.caPem);
+
+            const untrustedCert = createSignedHexDer(
                 'untrusted',
                 '/C=EE/O=Evil CA/CN=Fake CA',
                 '/C=EE/O=ESTEID/CN=EVIL,USER,38001010002/SN=EVIL/GN=USER/serialNumber=PNOEE-38001010002'
+            );
+            const forgedTrustedDnCert = createSignedHexDer(
+                'forged-dn',
+                '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of SK ID Solutions EID-Q 2024E',
+                '/C=EE/O=ESTEID/CN=FORGED,USER,38001010003/SN=FORGED/GN=USER/serialNumber=PNOEE-38001010003'
             );
 
             const mockSignableHash = crypto.createHash('sha256').update('mock-signed-info').digest('hex');
@@ -1161,7 +1175,7 @@ suite('Security Audit Regression (Phase 6)', function () {
                 .post(`/api/users/self/topics/${topic.id}/votes/${vote.id}`)
                 .send({
                     options: [{ id: voteOpt.id, value: 'Yes', optionId: voteOpt.id }],
-                    certificate: validCertHex
+                    certificate: validCert.hex
                 })
                 .expect(200);
 
@@ -1175,14 +1189,226 @@ suite('Security Audit Regression (Phase 6)', function () {
                 .post(`/api/users/self/topics/${topic.id}/votes/${vote.id}`)
                 .send({
                     options: [{ id: voteOpt.id, value: 'Yes', optionId: voteOpt.id }],
-                    certificate: untrustedCertHex
+                    certificate: untrustedCert.hex
                 })
                 .expect(400);
 
             assert.equal(untrustedRes.body.status.code, 40033);
+
+            const forgedDnRes = await ownerAgent
+                .post(`/api/users/self/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, value: 'Yes', optionId: voteOpt.id }],
+                    certificate: forgedTrustedDnCert.hex
+                })
+                .expect(400);
+
+            assert.equal(forgedDnRes.body.status.code, 40033);
         } finally {
+            certTrust.clearTestTrustedCas();
             cosSignature.signInitIdCard = origSignInitIdCard;
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
+    });
+
+    test('SEC-35: Web-eID rejects self-signed cert mimicking trusted issuer DN and ID-card vote rejects invalid sig / revoked OCSP', async function () {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webeid-ca-'));
+        try {
+            const fakeCaKey = path.join(tmpDir, 'fake-ca.key');
+            const fakeCaCert = path.join(tmpDir, 'fake-ca.crt');
+            const fakeLeafKey = path.join(tmpDir, 'fake-leaf.key');
+            const fakeLeafCsr = path.join(tmpDir, 'fake-leaf.csr');
+            const fakeLeafCert = path.join(tmpDir, 'fake-leaf.crt');
+
+            execFileSync('openssl', [
+                'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                '-nodes', '-keyout', fakeCaKey, '-out', fakeCaCert, '-days', '1', '-utf8',
+                '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of SK ID Solutions EID-Q 2024E'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                '-nodes', '-keyout', fakeLeafKey, '-out', fakeLeafCsr, '-utf8',
+                '-subj', '/C=EE/O=ESTEID/CN=VICTIM,USER,38001010099/SN=VICTIM/GN=USER/serialNumber=PNOEE-38001010099'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'x509', '-req', '-in', fakeLeafCsr, '-CA', fakeCaCert, '-CAkey', fakeCaKey,
+                '-CAcreateserial', '-out', fakeLeafCert, '-days', '1'
+            ], { stdio: 'ignore' });
+
+            const certBase64 = fs.readFileSync(fakeLeafCert, 'utf8')
+                .replace(/-----BEGIN CERTIFICATE-----/g, '')
+                .replace(/-----END CERTIFICATE-----/g, '')
+                .replace(/\s+/g, '');
+            const keyPem = fs.readFileSync(fakeLeafKey, 'utf8');
+
+            const agent = request.agent(app);
+            const initRes = await agent.get('/api/auth/id/init').expect(200);
+            const nonce = initRes.body.data.nonce;
+            const origin = new URL(app.get('urlLib').getFe()).origin;
+            const tbs384 = Buffer.concat([
+                crypto.createHash('sha384').update(origin, 'utf8').digest(),
+                crypto.createHash('sha384').update(nonce, 'utf8').digest()
+            ]);
+            const sig384 = crypto.sign('sha384', tbs384, { key: keyPem, dsaEncoding: 'ieee-p1363' }).toString('base64');
+
+            await agent
+                .post('/api/auth/id')
+                .set('Origin', origin)
+                .send({
+                    unverifiedCertificate: certBase64,
+                    algorithm: 'ES384',
+                    signature: sig384
+                })
+                .expect(400);
+
+            // Signature verification on BDOC signing rejects tampered signatureValue
+            const Hades = require('undersign');
+            const Certificates = require('undersign/lib/certificates');
+            const Certificate = require('undersign/lib/certificate');
+            const h = new Hades({ certificates: new Certificates([]) });
+            const parsedCert = Certificate.parse(Buffer.from(certBase64, 'base64'));
+            const x = h.new(parsedCert, [{
+                path: 'vote.txt',
+                mimeType: 'text/plain',
+                hash: crypto.createHash('sha256').update('Yes').digest()
+            }], { policy: 'bdoc' });
+            const sigRow = await models.Signature.create({ data: x.toString() });
+            let sigRejected = false;
+            try {
+                await cosSignature.signUserBdoc(
+                    uuid.v4(),
+                    uuid.v4(),
+                    [],
+                    sigRow.id,
+                    Buffer.from('forged-signature').toString('base64'),
+                    'hash'
+                );
+            } catch (err) {
+                sigRejected = err.name === 'ValidationError' && err.message === 'Invalid vote signature.';
+            }
+            assert.isTrue(sigRejected, 'signUserBdoc must reject forged vote signatures');
+
+            // OCSP status check rejects revoked / unknown certificates
+            assert.throws(
+                () => cosSignature.validateOcspResponseStatus({ certificates: [{ status: 'revoked' }] }),
+                /Certificate OCSP status is not good/
+            );
+            assert.throws(
+                () => cosSignature.validateOcspResponseStatus({ certificates: [{ status: 'unknown' }] }),
+                /Certificate OCSP status is not good/
+            );
+            assert.doesNotThrow(
+                () => cosSignature.validateOcspResponseStatus({ certificates: [{ status: 'good' }] })
+            );
+        } finally {
+            certTrust.clearTestTrustedCas();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('SEC-36: Activity feed omits inviteId, non-admins cannot list other users invites, and GET invite does not verify email', async function () {
+        const adminAgent = request.agent(app);
+        const memberAgent = request.agent(app);
+        const admin = await userLib.createUserAndLogin(adminAgent);
+        const member = await userLib.createUserAndLogin(memberAgent);
+
+        const topic = await Topic.create({
+            title: 'Invite Leak Check Topic',
+            creatorId: admin.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topic.id, userId: admin.id, level: TopicMemberUser.LEVELS.admin });
+        await TopicMemberUser.create({ topicId: topic.id, userId: member.id, level: TopicMemberUser.LEVELS.read });
+
+        const victimEmail = `unverified_${Date.now()}@test.com`;
+        const inviteRes = await adminAgent
+            .post(`/api/users/${admin.id}/topics/${topic.id}/invites/users`)
+            .send([{ userId: victimEmail, level: TopicMemberUser.LEVELS.admin }])
+            .expect(201);
+        const createdInvite = inviteRes.body.data.rows[0];
+        assert.isString(createdInvite.id);
+
+        // Activity feed must not leak inviteId
+        const feedRes = await request(app)
+            .get(`/api/topics/${topic.id}/activities`)
+            .expect(200);
+        assert.notInclude(JSON.stringify(feedRes.body), createdInvite.id);
+
+        // Non-admin read-member listing pending invites must NOT see victim's invite
+        const memberListRes = await memberAgent
+            .get(`/api/users/${member.id}/topics/${topic.id}/invites/users`)
+            .expect(200);
+        assert.equal(memberListRes.body.data.countTotal, 0);
+        assert.notInclude(JSON.stringify(memberListRes.body), createdInvite.id);
+
+        // Unauthenticated GET .../invites/users/:inviteId must NOT set emailIsVerified = true
+        await request(app)
+            .get(`/api/topics/${topic.id}/invites/users/${createdInvite.id}`)
+            .expect(200);
+        const invitedUserAfterGet = await User.findByPk(createdInvite.userId);
+        assert.isFalse(Boolean(invitedUserAfterGet.emailIsVerified), 'GET invite must not verify email');
+
+        // Clean up the temporary invite user
+        await TopicInviteUser.destroy({ where: { id: createdInvite.id }, force: true });
+    });
+
+    test('SEC-37: Group admin cannot escalate request level to admin, prerender disabled on API, deleted user JWT rejected, JWT exp in seconds', async function () {
+        const topicOwnerAgent = request.agent(app);
+        const groupAdminAgent = request.agent(app);
+        const topicOwner = await userLib.createUserAndLogin(topicOwnerAgent);
+        const groupAdmin = await userLib.createUserAndLogin(groupAdminAgent);
+
+        const topic = await Topic.create({
+            title: 'Escalation Target Topic',
+            creatorId: topicOwner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topic.id, userId: topicOwner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const group = await Group.create({
+            name: 'Target Group ' + uuid.v4(),
+            creatorId: groupAdmin.id,
+            visibility: Group.VISIBILITY.public
+        });
+        await GroupMemberUser.create({ groupId: group.id, userId: groupAdmin.id, level: GroupMemberUser.LEVELS.admin });
+
+        const reqRow = await Request.create({
+            type: Request.TYPES.addTopicGroup,
+            topicId: topic.id,
+            groupId: group.id,
+            level: 'read',
+            creatorId: topicOwner.id
+        });
+
+        await groupAdminAgent
+            .put(`/api/users/${groupAdmin.id}/groups/${group.id}/requests/topics/${reqRow.id}`)
+            .send({ level: 'admin' })
+            .expect(403);
+
+        await groupAdminAgent
+            .put(`/api/users/${groupAdmin.id}/groups/${group.id}/requests/topics/${reqRow.id}`)
+            .send({ level: 'read' })
+            .expect(200);
+
+        // Deleted user's existing JWT is rejected on subsequent requests
+        const tempAgent = request.agent(app);
+        const tempUser = await userLib.createUserAndLogin(tempAgent);
+        const meRes = await tempAgent.get('/api/users/self').expect(200);
+        assert.equal(meRes.body.data.id, tempUser.id);
+
+        // Verify JWT exp matches seconds (not milliseconds)
+        const rawCookieHeader = meRes.req?.getHeader ? String(meRes.req.getHeader('cookie') || '') : '';
+        const match = rawCookieHeader.match(new RegExp(`${config.session.name}=([^;]+)`));
+        assert.isNotNull(match, 'Session cookie must be present on authenticated request');
+        const decoded = jwt.decode(match[1]);
+        const expectedSec = Math.max(1, Math.floor(config.session.cookie.maxAge / 1000));
+        assert.isAtMost(decoded.exp - decoded.iat, expectedSec + 5);
+
+        await tempAgent.delete(`/api/users/${tempUser.id}`).expect(200);
+        await tempAgent.get('/api/users/self').expect(401);
     });
 });

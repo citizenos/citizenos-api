@@ -306,15 +306,14 @@ module.exports = function (app) {
         }
 
         let dataForTopicAdmin = '';
-        if (permissions && permissions.topic.permissions.level === TopicMemberUser.LEVELS.admin) {
+        const isTopicAdmin = Boolean(permissions && permissions.topic.permissions.level === TopicMemberUser.LEVELS.admin);
+        if (isTopicAdmin) {
             dataForTopicAdmin = `
             u.email as "user.email",
             `;
-        }
-
-        // User is not member and can only get own result
-        if (!permissions) {
-            where = ` AND tiu."userId" = :userId `;
+        } else {
+            // Only topic admins may view pending invites for other users
+            where += ` AND tiu."userId" = :userId `;
         }
 
         const invites = await db
@@ -493,19 +492,6 @@ module.exports = function (app) {
                 return res.gone(`The invite has expired. Invites are valid for ${TopicInviteUser.VALID_DAYS} days`, 2);
             }
         }
-
-        // At this point we can already confirm users e-mail
-        await User
-            .update(
-                {
-                    emailIsVerified: true
-                },
-                {
-                    where: { id: invite.userId },
-                    fields: ['emailIsVerified'],
-                    limit: 1
-                }
-            );
 
         // User has not been registered by a person but was created by the system on invite - https://github.com/citizenos/citizenos-fe/issues/773
         if (!invite.user.password && invite.user.source === User.SOURCES.citizenos && !invite.user.UserConnections.length) {

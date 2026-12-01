@@ -160,7 +160,7 @@ module.exports = function (app) {
             issuedAtMs: Date.now(),
             scope: 'all'
         }, config.session.privateKey, {
-            expiresIn: config.session.cookie.maxAge,
+            expiresIn: Math.max(1, Math.floor(config.session.cookie.maxAge / 1000)),
             algorithm: config.session.algorithm
         });
         res.cookie(config.session.name, authToken, Object.assign({ secure: req.secure }, config.session.cookie));

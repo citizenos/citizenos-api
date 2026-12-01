@@ -73,6 +73,10 @@ module.exports = function (app) {
         if (!success) {
             return res.notFound();
         }
+        const authHelpers = app.get('authHelpers');
+        if (authHelpers?.clearSessionCookies) {
+            await authHelpers.clearSessionCookies(req, res);
+        }
         return res.ok();
     }));
 

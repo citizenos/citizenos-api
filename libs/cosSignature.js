@@ -17,6 +17,7 @@ module.exports = function (app) {
     const Bdoc = app.get('Bdoc');
     const SevenZip = app.get('SevenZip');
     const CosHtmlToDocx = app.get('cosHtmlToDocx');
+    const certTrust = app.get('certTrust');
     const Hades = require('undersign');
     const Xades = require('undersign/xades');
     const smartId = app.get('smartId');
@@ -645,6 +646,16 @@ module.exports = function (app) {
         };
     };
 
+    const _validateOcspResponseStatus = function (ocspRes) {
+        const certStatus = ocspRes && ocspRes.certificates && ocspRes.certificates[0] && ocspRes.certificates[0].status;
+        if (certStatus !== 'good') {
+            const err = new Error('Certificate OCSP status is not good: ' + (certStatus || 'unknown'));
+            err.name = 'ValidationError';
+            throw err;
+        }
+        return ocspRes;
+    };
+
     const _getOcspResponse = async function (xades) {
         const certOcspUrl = xades.certificate && xades.certificate.ocspUrl;
         const { primaryUrl, fallbackUrl } = _resolveOcspTimemarkUrl(certOcspUrl, config.services.signature.timemarkUrl);
@@ -655,13 +666,15 @@ module.exports = function (app) {
             const ocspRes = await primaryHades.timemark(xades);
             const certStatus = ocspRes && ocspRes.certificates && ocspRes.certificates[0] && ocspRes.certificates[0].status;
             if (certStatus === 'unknown' && fallbackUrl) {
-                return hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+                const fallbackRes = await hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+                return _validateOcspResponseStatus(fallbackRes);
             }
-            return ocspRes;
+            return _validateOcspResponseStatus(ocspRes);
         } catch (err) {
-            if (fallbackUrl) {
+            if (fallbackUrl && err.name !== 'ValidationError') {
                 logger.warn('Primary timemarkUrl OCSP failed, falling back to certificate AIA ocspUrl', fallbackUrl, err.message);
-                return hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+                const fallbackRes = await hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+                return _validateOcspResponseStatus(fallbackRes);
             }
             throw err;
         }
@@ -681,7 +694,19 @@ module.exports = function (app) {
             }
 
             const xades = Xades.parse(signatureData.data);
-            xades.setSignature(Buffer.from(signature, 'base64'));
+            const signatureBuffer = Buffer.from(signature, 'base64');
+            const isValidSignature = certTrust.verifyDataSignature(
+                xades.certificate.toBuffer(),
+                Buffer.from(xades.signable, 'utf8'),
+                signatureBuffer,
+                xades.signableHashAlgorithm || 'sha256'
+            );
+            if (!isValidSignature) {
+                const err = new Error('Invalid vote signature.');
+                err.name = 'ValidationError';
+                throw err;
+            }
+            xades.setSignature(signatureBuffer);
             xades.setTimestamp(await hades.timestamp(xades));
             xades.setOcspResponse(await _getOcspResponse(xades));
 
@@ -1356,6 +1381,7 @@ module.exports = function (app) {
         getFinalZip: _getFinalZip,
         deleteFinalBdoc: _deleteFinalBdoc,
         createVoteFiles: _createVoteFiles,
-        resolveOcspTimemarkUrl: _resolveOcspTimemarkUrl
+        resolveOcspTimemarkUrl: _resolveOcspTimemarkUrl,
+        validateOcspResponseStatus: _validateOcspResponseStatus
     };
 };

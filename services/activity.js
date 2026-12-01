@@ -300,9 +300,6 @@ module.exports = function (app) {
                             if (activity.data[field].level) {
                                 object.level = activity.data[field].level;
                             }
-                            if (activity.data[field].inviteId) {
-                                object.inviteId = activity.data[field].inviteId;
-                            }
 
                             delete object.email;
                             delete object.imageUrl;

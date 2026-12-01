@@ -134,6 +134,7 @@ module.exports = function (app) {
     const config = app.get('config');
     const jwt = app.get('jwt');
     const redisCache = app.get('redisCache');
+    const certTrust = app.get('certTrust');
     const validator = require('mobiil-id-rest/dist/validator');
 
     const issueNonce = async function (req, res) {
@@ -217,6 +218,8 @@ module.exports = function (app) {
 
         try {
             await validator.validateCert(clientCert, issuers, 'base64');
+            const { x509 } = certTrust.verifyCertificateChain(clientCert, 'base64');
+            certTrust.verifyClientAuthKeyUsage(x509);
             const personalInfo = await validator.getCertUserData(clientCert, 'base64');
             personalInfo.countryCode = personalInfo.country;
             delete personalInfo.country;

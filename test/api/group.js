@@ -1613,26 +1613,11 @@ if (_isMainTestFile) suite('Users', function () {
                         await groupInviteUsersAccept(agentUserToInvite1, userToInvite1.id, group.id, groupInviteCreated1.id);
 
                         const invitesListResult = (await groupInviteUsersList(agentUserToInvite1, userToInvite1.id, group.id)).body.data;
-                        assert.equal(1, invitesListResult.count);
+                        assert.equal(invitesListResult.count, 0);
 
                         const invitesList = invitesListResult.rows;
                         assert.isArray(invitesList);
-                        assert.equal(1, invitesList.length); // 1 has been accepted by this user
-
-                        // The list result has User object, otherwise the objects should be equal
-                        const inviteListInvite2 = invitesList.find(invite => {
-                            return invite.id === groupInviteCreated2.id
-                        });
-                        const inviteListInviteUser2 = inviteListInvite2.user;
-
-                        assert.equal(inviteListInviteUser2.id, userToInvite2.id);
-                        assert.equal(inviteListInviteUser2.name, userToInvite2.name);
-                        assert.notProperty(inviteListInviteUser2, 'pid');
-                        assert.property(inviteListInviteUser2, 'imageUrl');
-
-                        delete inviteListInvite2.user;
-
-                        assert.deepEqual(inviteListInvite2, groupInviteCreated2);
+                        assert.equal(invitesList.length, 0); // Non-admin must not see other users' pending invites
                     });
 
                     test('Success - 20000 - list invites - Moderator', async function () {

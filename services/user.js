@@ -187,6 +187,7 @@ module.exports = function (app) {
                 return false;
             }
 
+            const revokedAt = new Date();
             await db.transaction(async function (t) {
                 await User.update(
                     {
@@ -194,7 +195,8 @@ module.exports = function (app) {
                         email: null,
                         company: null,
                         imageUrl: null,
-                        sourceId: null
+                        sourceId: null,
+                        passwordChangedAt: revokedAt
                     },
                     {
                         where: { id: userId },
@@ -215,6 +217,10 @@ module.exports = function (app) {
                     transaction: t
                 });
             });
+
+            if (redisCache?.setPasswordChangedAt) {
+                await redisCache.setPasswordChangedAt(userId, revokedAt.getTime());
+            }
 
             return true;
         },

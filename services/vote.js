@@ -113,6 +113,7 @@ module.exports = function (app) {
                 signingMethod = Vote.SIGNING_METHODS.idCard;
                 const issuers = config.services?.signature?.certificates?.issuers || config.services?.mobileId?.issuers || config.services?.smartId?.issuers;
                 await require('mobiil-id-rest/dist/validator').validateCert(certificate, issuers, 'hex');
+                app.get('certTrust').verifyCertificateChain(certificate, 'hex');
                 certificateInfo = {
                     certificate: certificate,
                     format: 'der'
@@ -239,8 +240,11 @@ module.exports = function (app) {
                 case 'User account already connected to another PID.':
                     return res.badRequest(error.message, 31);
                 case 'Invalid signature':
+                case 'Invalid vote signature.':
                     return res.badRequest(error.message, 32);
                 case 'Invalid certificate issuer':
+                case 'Certificate issuer is not trusted.':
+                case 'Certificate is not valid for client authentication.':
                     return res.badRequest(error.message, 33);
                 case 'Certificate not active':
                     return res.badRequest(error.message, 34);
@@ -520,6 +524,9 @@ module.exports = function (app) {
                 });
             });
         } catch (e) {
+            if (e.name === 'ValidationError') {
+                return res.badRequest(e.message, 32);
+            }
             switch (e.message) {
                 case 'Personal ID already connected to another user account.':
                     return res.badRequest(e.message, 30)

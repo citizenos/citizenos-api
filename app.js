@@ -108,9 +108,6 @@ app.set('speedLimiter', speedLimiter);
 if (['development', 'test'].includes(app.get('env')) || config.api?.enableSwagger === true) {
     app.use('/documentation', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
 }
-const prerender = require('prerender-node');
-prerender.set('prerenderServiceUrl', config.services.prerender.serviceUrl).set('prerenderToken', config.services.prerender.apiKey);
-app.use(prerender);
 
 app.set('x-powered-by', false);
 
@@ -244,6 +241,7 @@ app.set('cosEtherpad', require('./libs/cosEtherpad')(app));
 app.set('cosJwt', require('./libs/cosJwt')(app));
 app.set('cosUpload', require('./libs/cosUpload')(app));
 app.set('ssrf', require('./libs/ssrf'));
+app.set('certTrust', require('./libs/certTrust')(app));
 app.set('webEid', require('./libs/webEid')(app));
 
 //Config smartId

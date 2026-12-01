@@ -462,6 +462,9 @@ const app = require('../../app');
 const models = app.get('models');
 const uuid = require('uuid');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
 
 const assert = require('chai').assert;
 const config = app.get('config');
@@ -623,14 +626,48 @@ if (_isMainTestFile) suite('Auth', function () {
         suite('ID-card', function () {
             let originalValidateCert;
             let validator;
+            let tmpDir;
+            let leafCertHeaderPem;
 
             setup(function () {
                 validator = require('mobiil-id-rest/dist/validator');
                 originalValidateCert = validator.validateCert;
                 validator.validateCert = async () => true;
+
+                tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-idcard-'));
+                const caKey = path.join(tmpDir, 'ca.key');
+                const caCert = path.join(tmpDir, 'ca.crt');
+                const leafKey = path.join(tmpDir, 'leaf.key');
+                const leafCsr = path.join(tmpDir, 'leaf.csr');
+                const leafCert = path.join(tmpDir, 'leaf.crt');
+                const extFile = path.join(tmpDir, 'ext.cnf');
+                fs.writeFileSync(extFile, 'extendedKeyUsage=clientAuth\n');
+
+                execFileSync('openssl', [
+                    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                    '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
+                    '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of ESTEID2018'
+                ], { stdio: 'ignore' });
+                execFileSync('openssl', [
+                    'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                    '-nodes', '-keyout', leafKey, '-out', leafCsr, '-utf8',
+                    '-subj', '/C=EE/SN=JÕEORG/GN=JAAK-KRISTJAN/serialNumber=PNOEE-37101010021/CN=JÕEORG,JAAK-KRISTJAN,37101010021'
+                ], { stdio: 'ignore' });
+                execFileSync('openssl', [
+                    'x509', '-req', '-in', leafCsr, '-CA', caCert, '-CAkey', caKey,
+                    '-CAcreateserial', '-extfile', extFile, '-out', leafCert, '-days', '1'
+                ], { stdio: 'ignore' });
+
+                app.get('certTrust').addTestTrustedCa(fs.readFileSync(caCert, 'utf8'));
+                leafCertHeaderPem = fs.readFileSync(leafCert, { encoding: 'utf8' }).replace(/\n/g, '');
             });
 
             teardown(async function () {
+                app.get('certTrust').clearTestTrustedCas();
+                if (tmpDir) {
+                    fs.rmSync(tmpDir, { recursive: true, force: true });
+                    tmpDir = null;
+                }
                 if (validator && originalValidateCert) {
                     validator.validateCert = originalValidateCert;
                 }
@@ -648,8 +685,7 @@ if (_isMainTestFile) suite('Auth', function () {
                 this.timeout(120000);
 
                 const agent = request.agent(app);
-                const cert = fs.readFileSync('./test/resources/certificates/good-jaak-kristjan_jõeorg_esteid_sign.pem', { encoding: 'utf8' }).replace(/\n/g, '');
-                await _loginId(agent, null, cert, 200);
+                await _loginId(agent, null, leafCertHeaderPem, 200);
             });
 
             test('Fail - no token or client certificate in header', async function () {

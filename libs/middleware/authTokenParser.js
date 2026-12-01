@@ -82,7 +82,14 @@ module.exports = function (req, res, next) {
                     let passwordChangedAtMs = redisCache?.getPasswordChangedAt ? await redisCache.getPasswordChangedAt(tokenUserId) : null;
                     if (!passwordChangedAtMs && User && User.findByPk) {
                         const dbUser = await User.findByPk(tokenUserId, { attributes: ['id', 'passwordChangedAt'] });
-                        if (dbUser && dbUser.passwordChangedAt) {
+                        if (!dbUser) {
+                            res.clearCookie(config.session.name, {
+                                path: config.session.cookie.path,
+                                domain: config.session.cookie.domain
+                            });
+                            return next();
+                        }
+                        if (dbUser.passwordChangedAt) {
                             passwordChangedAtMs = new Date(dbUser.passwordChangedAt).getTime();
                             if (redisCache?.setPasswordChangedAt) {
                                 await redisCache.setPasswordChangedAt(tokenUserId, passwordChangedAtMs);

@@ -1386,6 +1386,8 @@ const moment = app.get('moment');
 const validator = app.get('validator');
 const uuid = app.get('uuid');
 const path = require('path');
+const os = require('os');
+const { execFileSync } = require('child_process');
 
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
@@ -3053,6 +3055,8 @@ if (_isMainTestFile) suite('Users', function () {
                         suite('Init', function () {
                             let vote;
                             let vote2;
+                            let tmpDir;
+                            let leafCertHex;
 
                             setup(async function () {
                                 const options = [
@@ -3070,9 +3074,43 @@ if (_isMainTestFile) suite('Users', function () {
                                 await topicUpdateStatus(agent, user.id, topic.id, Topic.STATUSES.voting);
                                 vote2 = (await topicVoteCreate(agent, user.id, topicPublic.id, options, null, null, null, null, null, null, Vote.AUTH_TYPES.hard)).body.data;
                                 await topicUpdateStatus(agent, user.id, topicPublic.id, Topic.STATUSES.voting);
+
+                                tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vote-idcard-'));
+                                const caKey = path.join(tmpDir, 'ca.key');
+                                const caCert = path.join(tmpDir, 'ca.crt');
+                                const leafKey = path.join(tmpDir, 'leaf.key');
+                                const leafCsr = path.join(tmpDir, 'leaf.csr');
+                                const leafCert = path.join(tmpDir, 'leaf.crt');
+
+                                execFileSync('openssl', [
+                                    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                                    '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
+                                    '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of ESTEID2018'
+                                ], { stdio: 'ignore' });
+                                execFileSync('openssl', [
+                                    'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                                    '-nodes', '-keyout', leafKey, '-out', leafCsr, '-utf8',
+                                    '-subj', '/C=EE/SN=JÕEORG/GN=JAAK-KRISTJAN/serialNumber=PNOEE-37101010021/CN=JÕEORG,JAAK-KRISTJAN,37101010021'
+                                ], { stdio: 'ignore' });
+                                execFileSync('openssl', [
+                                    'x509', '-req', '-in', leafCsr, '-CA', caCert, '-CAkey', caKey,
+                                    '-CAcreateserial', '-out', leafCert, '-days', '1'
+                                ], { stdio: 'ignore' });
+
+                                app.get('certTrust').addTestTrustedCa(fs.readFileSync(caCert, 'utf8'));
+                                const base64 = fs.readFileSync(leafCert, 'utf8')
+                                    .replace(/-----BEGIN CERTIFICATE-----/g, '')
+                                    .replace(/-----END CERTIFICATE-----/g, '')
+                                    .replace(/\s+/g, '');
+                                leafCertHex = Buffer.from(base64, 'base64').toString('hex');
                             });
 
                             teardown(async function () {
+                                app.get('certTrust').clearTestTrustedCas();
+                                if (tmpDir) {
+                                    fs.rmSync(tmpDir, { recursive: true, force: true });
+                                    tmpDir = null;
+                                }
                                 await UserConnection
                                     .destroy({
                                         where: {
@@ -3090,8 +3128,7 @@ if (_isMainTestFile) suite('Users', function () {
                                     }
                                 ];
 
-                                const certificate = fs.readFileSync('./test/resources/certificates/good-jaak-kristjan_jõeorg_esteid_sign_hex_encoded_der.crt').toString();
-                                const res = await topicVoteVote(agent, user.id, topic.id, vote.id, voteList, certificate, null, null, null);
+                                const res = await topicVoteVote(agent, user.id, topic.id, vote.id, voteList, leafCertHex, null, null, null);
                                 const status = res.body.status;
                                 const data = res.body.data;
 
@@ -3108,8 +3145,7 @@ if (_isMainTestFile) suite('Users', function () {
                                     }
                                 ];
 
-                                const certificate = fs.readFileSync('./test/resources/certificates/good-jaak-kristjan_jõeorg_esteid_sign_hex_encoded_der.crt').toString();
-                                const res = await topicVoteVoteUnauth(reqAgent, topicPublic.id, vote2.id, voteList, certificate, null, null, null);
+                                const res = await topicVoteVoteUnauth(reqAgent, topicPublic.id, vote2.id, voteList, leafCertHex, null, null, null);
                                 const status = res.body.status;
                                 const data = res.body.data;
 
@@ -3706,7 +3742,8 @@ if (_isMainTestFile) suite('Users', function () {
                             await userLib.deleteUser(agentUser3, user3.id);
                             const voteResult4 = (await topicVoteVote(agentUser4, user4.id, topic.id, voteRead.id, voteListUser4, null, pidSingleVote, phoneNumberSingleVote)).body.data;
                             await topicVoteStatus(agentUser4, user4.id, topic.id, voteRead.id, voteResult4.token);
-                            const voteReadAfterVote3 = (await topicVoteRead(agentUser3, user3.id, topic.id, voteCreated.id)).body.data;
+                            await _topicVoteRead(agentUser3, user3.id, topic.id, voteCreated.id, 401);
+                            const voteReadAfterVote3 = (await topicVoteRead(agentUser4, user4.id, topic.id, voteCreated.id)).body.data;
 
                             voteReadAfterVote3.options.rows.forEach(function (option) {
                                 switch (option.id) {
@@ -3716,7 +3753,7 @@ if (_isMainTestFile) suite('Users', function () {
                                         break;
                                     case voteListUser3[1].optionId:
                                         assert.equal(option.voteCount, 1); // U3
-                                        assert.isTrue(option.selected);
+                                        assert.notProperty(option, 'selected');
                                         break;
                                     default:
                                         assert.property(option, 'value');

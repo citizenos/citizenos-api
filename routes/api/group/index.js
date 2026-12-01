@@ -1390,7 +1390,9 @@ module.exports = function (app) {
         try {
             const groupId = req.params.groupId;
             const level = req.body.level;
-            const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
+            if (!level || !Object.values(TopicMemberGroup.LEVELS).includes(level)) {
+                return res.badRequest(`Invalid level "${level}"`);
+            }
             const request = await Request.findOne({
                 where: {
                     id: req.params.requestId,
@@ -1402,7 +1404,19 @@ module.exports = function (app) {
                 return res.notFound();
             }
 
-            if (request.creatorId === req.user.id || isGroupAdmin) {
+            const isTopicAdmin = await topicService._hasPermission(request.topicId, req.user.id, TopicMemberGroup.LEVELS.admin, false);
+            const levels = Object.values(TopicMemberGroup.LEVELS);
+            const currentIdx = levels.indexOf(request.level);
+            const nextIdx = levels.indexOf(level);
+
+            if (isTopicAdmin || request.creatorId === req.user.id) {
+                request.level = level;
+                await request.save();
+                return res.ok(request);
+            }
+
+            const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
+            if (isGroupAdmin && nextIdx <= currentIdx) {
                 request.level = level;
                 await request.save();
                 return res.ok(request);
