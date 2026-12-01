@@ -184,9 +184,6 @@ const User = models.User;
 const UserConnection = models.UserConnection;
 const Partner = models.Partner;
 
-const smartId = app.get('smartId');
-const mobileId = app.get('mobileId');
-
 if (_isMainTestFile) suite('User', function () {
     this.timeout(120000);
 

@@ -13,11 +13,11 @@ module.exports = function (app) {
         return activityService.topicActivitiesList(req, res, next, 'public');
     });
 
-    app.get('/api/test/users/:userId/activities', function (req, res, next) {
+    app.get('/api/test/users/:userId/activities', function (req, res) {
         return res.forbidden();
     });
 
-    app.get('/api/test/old/users/:userId/activities', function (req, res, next) {
+    app.get('/api/test/old/users/:userId/activities', function (req, res) {
         return res.forbidden();
     });
 

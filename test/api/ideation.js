@@ -5155,7 +5155,6 @@ if (_isMainTestFile) suite('Users', function () {
                     let partner;
                     let topic;
                     let ideation;
-                    let idea;
 
                     suiteSetup(async function () {
                         userCreator = await userLib.createUserAndLogin(agentCreator, emailCreator, null, null);
@@ -5164,7 +5163,7 @@ if (_isMainTestFile) suite('Users', function () {
                         topic = (await topicLib.topicCreate(agentCreator, userCreator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
                         ideation = (await ideationCreate(agentCreator, userCreator.id, topic.id, 'TEST ideation', null, false, true)).body.data;
                         await topicLib.topicUpdate(agentCreator, userCreator.id, topic.id, Topic.STATUSES.ideation);
-                        idea = (await ideationIdeaCreate(agentCreator, userCreator.id, topic.id, ideation.id, 'TEST abusive', 'TEST inapropriate')).body.data;
+                        await ideationIdeaCreate(agentCreator, userCreator.id, topic.id, ideation.id, 'TEST abusive', 'TEST inapropriate');
                         partner = await Partner.create({
                             website: 'notimportant',
                             redirectUriRegexp: 'notimportant'

@@ -6,11 +6,9 @@ module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
     const cosActivities = app.get('cosActivities');
-    const logger = app.get('logger');
 
     const Ideation = models.Ideation;
     const Idea = models.Idea;
-    const User = models.User;
     const Topic = models.Topic;
     const TopicIdeation = models.TopicIdeation;
     const Folder = models.Folder;
@@ -18,9 +16,6 @@ module.exports = function (app) {
     const IdeaVote = models.IdeaVote;
     const IdeaFavourite = models.IdeaFavourite;
     const IdeaAttachment = models.IdeaAttachment;
-    const Attachment = models.Attachment;
-    const Report = models.Report;
-    const IdeaReport = models.IdeaReport;
 
     const verifyTopicIdeation = async (topicId, ideationId, transaction = null) => {
         return await Ideation.findOne({
@@ -165,8 +160,7 @@ module.exports = function (app) {
             showModerated = false,
             demographicsFilter,
             status: filterStatus,
-            enrich = false,
-            keepSessionId = false
+            enrich = false
         } = filters;
 
         const limitMax = 100;

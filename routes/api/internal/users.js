@@ -5,8 +5,6 @@
  */
 
 module.exports = function (app) {
-    const models = app.get('models');
-
     const authApiKey = app.get('middleware.authApiKey');
     const userLib = app.get('userService');
 
