@@ -81,7 +81,7 @@ module.exports = {
         `);
     },
 
-    down: async (queryInterface, Sequelize) => {
+    down: async (queryInterface) => {
         await queryInterface.removeIndex('Topics', 'idx_topics_last_activity_at');
         await queryInterface.removeIndex('Topics', 'idx_topics_status_visibility_deleted');
         await queryInterface.removeColumn('Topics', 'memberCount');

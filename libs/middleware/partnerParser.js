@@ -90,6 +90,7 @@ module.exports = function (app) {
                 }
 
                 next();
-            });
+            })
+            .catch(next);
     };
 };

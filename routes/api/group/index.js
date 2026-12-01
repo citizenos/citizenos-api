@@ -140,8 +140,10 @@ module.exports = function (app) {
                     const appDir = path.resolve(__dirname, '../../../public/uploads/groups');
                     const baseFolder = path.resolve(config.storage.baseFolder || appDir);
                     const filePath = path.resolve(baseFolder, path.basename(currentImageURL.pathname));
-                    if (filePath.startsWith(baseFolder + path.sep) && currentImageURL.pathname.indexOf(`/groups/${groupId}/`) > -1 && fs.existsSync(filePath)) {
-                        fs.unlinkSync(filePath);
+                    if (filePath.startsWith(baseFolder + path.sep) && currentImageURL.pathname.indexOf(`/groups/${groupId}/`) > -1) {
+                        await fs.promises.unlink(filePath).catch((err) => {
+                            if (err.code !== 'ENOENT') throw err;
+                        });
                     }
                 }
             } catch (err) {
@@ -1006,7 +1008,7 @@ module.exports = function (app) {
             WHEN gf."groupId" = g.id THEN true
                 ELSE false
             END as "favourite", `;
-            memberJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."groupId" = g.id AND gmu."userId" = :userId
+            memberJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."groupId" = g.id AND gmu."userId" = :userId AND gmu."deletedAt" IS NULL
             LEFT JOIN "GroupFavourites" gf ON (gf."groupId" = g.id AND gf."userId" = :userId) `
             const favourite = req.query.favourite;
             if (favourite)
@@ -1390,7 +1392,9 @@ module.exports = function (app) {
         try {
             const groupId = req.params.groupId;
             const level = req.body.level;
-            const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
+            if (!level || !Object.values(TopicMemberGroup.LEVELS).includes(level)) {
+                return res.badRequest(`Invalid level "${level}"`);
+            }
             const request = await Request.findOne({
                 where: {
                     id: req.params.requestId,
@@ -1402,7 +1406,19 @@ module.exports = function (app) {
                 return res.notFound();
             }
 
-            if (request.creatorId === req.user.id || isGroupAdmin) {
+            const isTopicAdmin = await topicService._hasPermission(request.topicId, req.user.id, TopicMemberGroup.LEVELS.admin, false);
+            const levels = Object.values(TopicMemberGroup.LEVELS);
+            const currentIdx = levels.indexOf(request.level);
+            const nextIdx = levels.indexOf(level);
+
+            if (isTopicAdmin || request.creatorId === req.user.id) {
+                request.level = level;
+                await request.save();
+                return res.ok(request);
+            }
+
+            const isGroupAdmin = await _hasPermission(groupId, req.user.id, GroupMemberUser.LEVELS.admin);
+            if (isGroupAdmin && nextIdx <= currentIdx) {
                 request.level = level;
                 await request.save();
                 return res.ok(request);

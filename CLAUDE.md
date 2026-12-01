@@ -16,9 +16,13 @@ npm run dbcreate   # Create DB schema from scratch (requires DATABASE_URL env va
 
 Run a single test file or grep specific tests:
 ```sh
-NODE_ENV=test NODE_TLS_REJECT_UNAUTHORIZED=0 ./node_modules/.bin/mocha --ui tdd --no-exit test/api/topic.js
-NODE_ENV=test NODE_TLS_REJECT_UNAUTHORIZED=0 ./node_modules/.bin/mocha --ui tdd --no-exit --grep "POST /api/v1/topics" test/api/topic.js
+NODE_ENV=test NODE_TLS_REJECT_UNAUTHORIZED=0 ./node_modules/.bin/mocha --ui tdd --exit test/api/topic-crud.js
+NODE_ENV=test NODE_TLS_REJECT_UNAUTHORIZED=0 ./node_modules/.bin/mocha --ui tdd --exit --grep "Success" test/api/topic-crud.js
 ```
+
+CI & containers:
+- `.github/workflows/ci.yml` runs `npx eslint . --max-warnings=0` and core Mocha regression/unit suites against PostgreSQL 15 + Redis 7 services.
+- `Dockerfile` targets `node:24-slim` (`NODE_ENV=production`, non-root `node` user, native `7zip`, `HEALTHCHECK`) alongside `docker-compose.yml`.
 
 ## Architecture
 
@@ -55,9 +59,14 @@ Passport.js with strategies in `libs/passport/index.js`:
 - **Local** (email/password)
 - **Google OAuth2** (`passport-google-oauth20`)
 - **Facebook** (`passport-facebook`)
-- **Estonian e-ID**: Smart-ID (`libs/`) and Mobiil-ID (`libs/`) — REST clients, initialized in `app.js`
+- **Estonian e-ID**: Smart-ID (`libs/`), Mobiil-ID (`libs/`), and Web-eID (`libs/webEid.js`) with native X.509 TSL trust-chain & EKU verification in `libs/certTrust.js`.
+- **SSRF & Outbound URL validation**: `libs/ssrf.js` and `libs/url.js` guard outbound fetches, image URLs, and redirects.
 
-Auth token parsing for API calls is in `libs/middleware/authTokenParser.js`. `loginCheck` middleware enforces authentication and optional scope checks. `authTokenRestrictedUse` handles limited-purpose JWT tokens (e.g. invite links).
+Auth token parsing for API calls is in `libs/middleware/authTokenParser.js` (caches `passwordChangedAt` and `0` sentinels in Redis via `libs/redis/cache.js` and honors `TokenRevocation`). `loginCheck` middleware enforces authentication and optional scope checks. `authTokenRestrictedUse` handles limited-purpose JWT tokens (e.g. invite links).
+
+### Graceful shutdown & error handling
+
+`bin/www` handles `SIGTERM`/`SIGINT` by stopping scheduled cron tasks (`routes/api/internal/cron.js`), closing HTTP/HTTPS servers, disconnecting Redis (`libs/redis/index.js`), and closing the Sequelize pool. `libs/middleware/error.js` delegates when `res.headersSent` is true and preserves `err.status || err.statusCode`.
 
 ### Database
 
@@ -69,7 +78,7 @@ Join/membership models follow the pattern `{Entity}Member{User|Group}` (e.g. `To
 
 Models prefixed with `_` (e.g. `_TopicInvite`, `_GroupInvite`) are base/abstract models not used directly.
 
-All models use `paranoid: true` (soft delete via `deletedAt`).
+All models use `paranoid: true` (soft delete via `deletedAt`). PostgreSQL triggers (`recalculate_topic_member_count`) keep `"Topics"."memberCount"` automatically synchronized across `TopicMemberUsers`, `TopicMemberGroups`, `GroupMemberUsers`, and `Groups` mutations.
 
 ### Async route handlers
 
@@ -90,7 +99,7 @@ Configured in `config/*.json` under `services.*`:
 - **Etherpad**: collaborative document editing, client at `libs/cosEtherpad.js`
 - **Redis**: rate limiting and session store (`libs/redis/`), supports `REDIS_TLS_URL`/`REDIS_URL` env vars
 - **S3**: file storage (`libs/cosS3.js`), used when `config.storage.type === 's3'`
-- **Email**: Campaign + Nodemailer via `libs/email.js` and `libs/campaign/emailClient.js`; templates in `views/emails/` with local overrides in `config/emails/`
+- **Email**: Campaign + Nodemailer via `libs/email.js` and `libs/campaign/emailClient.js` (with local `libs/campaign/terminal.js` for terminal dev/test output); templates in `views/emails/` with local overrides in `config/emails/`
 
 ### Rate limiting
 
@@ -98,7 +107,7 @@ Configured in `config/*.json` under `services.*`:
 
 ### Testing
 
-Tests use Mocha (TDD UI) + Chai + Supertest. Each test file in `test/api/` matches a route file. Tests define helper functions like `_topicCreate(agent, ...)` (which assert a specific HTTP code) and `topicCreate(agent, ...)` (which defaults to the happy-path HTTP code). Run the full suite before committing.
+Tests use Mocha (TDD UI) + Chai + Supertest. API tests live in `test/api/` (split topic suites `topic-*.js` share helpers via `test/api/lib/topicHelper.js`, plus regression suites `test/api/security-audit.js` and `test/api/stability-regression.js`). Tests define helper functions like `_topicCreate(agent, ...)` (which assert a specific HTTP code) and `topicCreate(agent, ...)` (which defaults to the happy-path HTTP code). Run `npm run eslint` (0 warnings required) and tests before committing.
 
 ### Git conventions
 

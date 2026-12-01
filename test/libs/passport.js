@@ -74,6 +74,10 @@ suite('Passport init', function () {
         assert.property(registeredStrategies, 'local');
         assert.property(registeredStrategies, 'google');
         assert.property(registeredStrategies, 'facebook');
+        assert.isDefined(registeredStrategies.google._stateStore);
+        assert.notEqual(registeredStrategies.google._stateStore.constructor.name, 'NullStore');
+        assert.isDefined(registeredStrategies.facebook._stateStore);
+        assert.notEqual(registeredStrategies.facebook._stateStore.constructor.name, 'NullStore');
     });
 
     test('Skips partial google/facebook config missing clientSecret', function () {

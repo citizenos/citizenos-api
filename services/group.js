@@ -29,7 +29,7 @@ module.exports = function (app) {
                    WHEN gmu.level = 'admin' THEN gj.level
                    ELSE NULL
                    END as "join.level",`;
-            userLevelJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."userId"=:userId AND gmu."groupId" = g.id `;
+            userLevelJoin = ` LEFT JOIN "GroupMemberUsers" gmu ON gmu."userId"=:userId AND gmu."groupId" = g.id AND gmu."deletedAt" IS NULL `;
         }
 
         // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
@@ -495,7 +495,10 @@ module.exports = function (app) {
      * Throws if it would remove the last admin.
      */
     const updateMemberLevel = async function (groupId, memberId, newLevel, actorId, actorIp, t) {
-        const groupMemberUser = await GroupMemberUser.findOne({ where: { groupId, userId: memberId } });
+        const groupMemberUser = await GroupMemberUser.findOne({
+            where: { groupId, userId: memberId },
+            transaction: t
+        });
         if (!groupMemberUser) {
             const err = new Error('User not found');
             err.statusCode = 404;
@@ -505,6 +508,8 @@ module.exports = function (app) {
         const admins = await GroupMemberUser.findAll({
             where: { groupId, level: GroupMemberUser.LEVELS.admin },
             attributes: ['userId'],
+            transaction: t,
+            lock: t ? t.LOCK.UPDATE : undefined,
             raw: true
         });
         if (admins.length === 1 && _.find(admins, { userId: memberId })) {
@@ -532,6 +537,8 @@ module.exports = function (app) {
         const admins = await GroupMemberUser.findAll({
             where: { groupId, level: GroupMemberUser.LEVELS.admin },
             attributes: ['userId'],
+            transaction: t,
+            lock: t ? t.LOCK.UPDATE : undefined,
             raw: true
         });
         if (admins.length === 1 && _.find(admins, { userId: memberId })) {

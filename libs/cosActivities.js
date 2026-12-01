@@ -27,10 +27,29 @@ module.exports = function (app) {
         return targetObject;
     };
 
+    const _stripSessionId = function (node, seen = new WeakSet()) {
+        if (!node || typeof node !== 'object' || node instanceof Date || Buffer.isBuffer(node)) {
+            return;
+        }
+        if (seen.has(node)) {
+            return;
+        }
+        seen.add(node);
+        if (Array.isArray(node)) {
+            node.forEach(item => _stripSessionId(item, seen));
+            return;
+        }
+        if ('sessionId' in node) {
+            delete node.sessionId;
+        }
+        Object.keys(node).forEach(key => _stripSessionId(node[key], seen));
+    };
+
     const _saveActivity = async function (activity, transaction) {
         const activityObject = {
             data: activity
         };
+        _stripSessionId(activityObject.data);
 
         activityObject.topicIds = [];
         activityObject.groupIds = [];

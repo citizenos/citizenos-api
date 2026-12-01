@@ -1,3 +1,9 @@
+## Unreleased
+  * Security: Add X.509 CA chain and EKU verification (`libs/certTrust.js`) for Web-eID and ID-card voting, validate OCSP `good` status and BDOC signature cryptographic integrity (`libs/cosSignature.js`), enforce AES-256-GCM authTag/IV checks (`libs/crypto.js`), enable OAuth `state`, add default JWT expiry and deleted-user session revocation, restrict invite/member/idea/comment IDOR/BOLA vectors, harden SSRF IPv6/S3 checks (`libs/ssrf.js`), XML/HTML/CSV formula sanitization, and redact sensitive fields from logs
+  * Stability: Fix PostgreSQL connection leaks in `libs/cosSignature.js` and `routes/api/ideation/index.js`, reuse singleton `S3Client` (`libs/cosS3.js`), isolate rate/speed-limit store prefixes (`app.js`), reuse main Redis client in `expressRateLimitInput`, guard `libs/cosHtmlToDocx.js` (`image-size` v2 API) and `libs/notifications.js`, add graceful shutdown (`bin/www`), cron overlap guard, Redis sentinel caching (`authTokenParser`), and per-send `EMAIL_OPTIONS_DEFAULT` cloning
+  * Database: Add migration `20261201120000-add-indexes-and-membercount-triggers` with 19 query indexes and PostgreSQL triggers keeping `"Topics"."memberCount"` automatically synchronized
+  * Chore/CI/Docs: Remove vulnerable `campaign-terminal`/`request` chain and unused dependencies (`prerender-node`, `body-parser`, `striptags`, `glob`, `campaign-mailgun`, `grunt-cli`), declare previously phantom dependencies, upgrade vulnerable packages, harden `Dockerfile` (`node:24-slim`, non-root `node` user, `.dockerignore`), update `docker-compose.yml`, add `.github/workflows/ci.yml`, deduplicate `test/api/topic-*.js` via `test/api/lib/topicHelper.js`, reach 0 ESLint warnings repo-wide, and convert `swagger.json` path params to OpenAPI `{param}` format
+
 ## 2025-06-19 - v5.1.9
   * Fix: Issue FE #2034: IDEAS: Add filters for demographic data
 

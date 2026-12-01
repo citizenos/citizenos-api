@@ -106,5 +106,23 @@ module.exports = function (sequelize, DataTypes) {
 
     Attachment.SOURCES = SOURCES;
 
+    Attachment.prototype.toJSON = function () {
+        const data = {
+            id: this.dataValues.id,
+            name: this.dataValues.name,
+            type: this.dataValues.type,
+            source: this.dataValues.source,
+            size: this.dataValues.size,
+            link: this.dataValues.link,
+            creatorId: this.dataValues.creatorId,
+            createdAt: this.dataValues.createdAt,
+            updatedAt: this.dataValues.updatedAt
+        };
+        if (this.dataValues.deletedAt !== undefined) {
+            data.deletedAt = this.dataValues.deletedAt;
+        }
+        return data;
+    };
+
     return Attachment;
 };

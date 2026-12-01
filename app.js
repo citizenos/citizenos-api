@@ -8,7 +8,6 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const cookieParser = require('cookie-parser');
-const bodyParser = require('body-parser');
 const cors = require('cors');
 const log4js = require('log4js');
 const models = require('./db/models');
@@ -28,7 +27,6 @@ const fastCsv = require('fast-csv');
 const Bdoc = require('./libs/bdoc');
 const cosHtmlToDocx = require('./libs/cosHtmlToDocx');
 const superagent = require('superagent');
-const striptags = require('striptags');
 const helmet = require('helmet');
 const SevenZip = require('node-7z');
 const swaggerUi = require('swagger-ui-express');
@@ -49,10 +47,13 @@ app.set('redis', require('./libs/redis')(app));
 app.set('redisCache', app.get('redis'));
 
 const { getRateLimitStore, getSpeedLimitStore } = app.get('redis');
+let rateLimiterCounter = 0;
+let speedLimiterCounter = 0;
 
 const rateLimiter = function (allowedRequests, blockTime, skipSuccess) {
+    const prefix = `rl:${++rateLimiterCounter}:`;
     const limiter = rateLimit({
-        store: getRateLimitStore(),
+        store: getRateLimitStore(prefix),
         windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
         max: allowedRequests || 100,
         skipSuccessfulRequests: skipSuccess || false,
@@ -77,30 +78,39 @@ const rateLimiter = function (allowedRequests, blockTime, skipSuccess) {
         message: 'Too many requests'
     });
 
-    return function (req, res, next) {
+    const middleware = function (req, res, next) {
         if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
             return next();
         }
         return limiter(req, res, next);
     };
+    middleware.storePrefix = prefix;
+    return middleware;
 };
 
 const speedLimiter = function (allowedRequests, skipSuccess, blockTime, delay) {
-    if (app.get('env') === 'test') {
-        return function (req, res, next) {
-            return next();
-        }
-    }
-    return SlowDown.slowDown({
-        store: getSpeedLimitStore(),
+    const prefix = `sl:${++speedLimiterCounter}:`;
+    const resolvedSkipSuccess = skipSuccess ?? true;
+    const limiter = SlowDown.slowDown({
+        store: getSpeedLimitStore(prefix),
         windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
         delayAfter: allowedRequests || 15, // allow 15 requests per 15 minutes, then...
         delayMs: () => delay || 1000, // response time increases by default 1s per request
-        skipSuccessfulRequests: skipSuccess || true,
+        skipSuccessfulRequests: resolvedSkipSuccess,
         handler: (req) => {
             logger.warn('express-slow-down', 'RATE LIMIT HIT!', `${req.method} ${req.path}`, req.ip, req.rateLimit);
         }
-    })
+    });
+
+    const middleware = function (req, res, next) {
+        if (app.get('env') === 'test' && process.env.ENABLE_RATE_LIMIT !== 'true') {
+            return next();
+        }
+        return limiter(req, res, next);
+    };
+    middleware.storePrefix = prefix;
+    middleware.skipSuccessfulRequests = resolvedSkipSuccess;
+    return middleware;
 };
 
 app.set('rateLimiter', rateLimiter);
@@ -108,9 +118,6 @@ app.set('speedLimiter', speedLimiter);
 if (['development', 'test'].includes(app.get('env')) || config.api?.enableSwagger === true) {
     app.use('/documentation', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
 }
-const prerender = require('prerender-node');
-prerender.set('prerenderServiceUrl', config.services.prerender.serviceUrl).set('prerenderToken', config.services.prerender.apiKey);
-app.use(prerender);
 
 app.set('x-powered-by', false);
 
@@ -200,7 +207,11 @@ etherpadClient.checkTokenAsync()
         logger.info('Connected to Etherpad', etherpadClient.options.host, etherpadClient.options.port);
     })
     .catch(function (err) {
-        logger.error('Failed to connect to Etherpad. Error was: ' + err.message + '. Etherpad configuration is ' + JSON.stringify(etherpadClient.options));
+        logger.error('Failed to connect to Etherpad.', {
+            error: err.message,
+            host: etherpadClient.options.host,
+            port: etherpadClient.options.port
+        });
     });
 
 if (config.storage?.type.toLowerCase() === 's3') {
@@ -225,7 +236,6 @@ app.set('cosHtmlToDocx', cosHtmlToDocx);
 app.set('etherpadClient', etherpadClient);
 app.set('superagent', superagent);
 app.set('moment', moment);
-app.set('striptags', striptags);
 app.set('SevenZip', SevenZip);
 app.set('busboy', Busboy);
 app.set('stream_upload', StreamUpload);
@@ -244,6 +254,7 @@ app.set('cosEtherpad', require('./libs/cosEtherpad')(app));
 app.set('cosJwt', require('./libs/cosJwt')(app));
 app.set('cosUpload', require('./libs/cosUpload')(app));
 app.set('ssrf', require('./libs/ssrf'));
+app.set('certTrust', require('./libs/certTrust')(app));
 app.set('webEid', require('./libs/webEid')(app));
 
 //Config smartId
@@ -305,10 +316,8 @@ require('./libs/passport/index')(app).init();
 
 // Configure middleware
 app.use(cookieParser());
-app.use(bodyParser.json());
-app.use(bodyParser.json({ type: 'application/json' }));
-app.use(bodyParser.json({ type: 'application/csp-report' }));
-app.use(bodyParser.urlencoded({ extended: false }));
+app.use(express.json({ type: ['application/json', 'application/csp-report'] }));
+app.use(express.urlencoded({ extended: false }));
 
 // CORS
 const corsOptions = JSON.parse(JSON.stringify(config.api.cors));

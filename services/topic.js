@@ -104,18 +104,17 @@ module.exports = function (app) {
          */
         const create = async (data, creatorId, activityContext, transaction = null) => {
             const activityLogService = app.get('activityLogService');
+            const topic = Topic.build({
+                ...data,
+                creatorId: creatorId,
+                authorIds: [creatorId]
+            });
 
-            const work = async (t) => {
-                const topic = Topic.build({
-                    ...data,
-                    creatorId: creatorId,
-                    authorIds: [creatorId]
-                });
-
-                const user = await User.findByPk(creatorId, { attributes: ['id', 'language'], transaction: t });
-
-                // External: Etherpad
-                await cosEtherpad.createTopic(topic.id, user.language, data.description);
+            const persistTopic = async (t, etherpadReady = false) => {
+                if (!etherpadReady) {
+                    const user = await User.findByPk(creatorId, { attributes: ['id', 'language'], transaction: t });
+                    await cosEtherpad.createTopic(topic.id, user.language, data.description);
+                }
 
                 topic.padUrl = cosEtherpad.getTopicPadUrl(topic.id);
                 await topic.save({ transaction: t });
@@ -161,9 +160,17 @@ module.exports = function (app) {
             };
 
             if (transaction) {
-                return await work(transaction);
-            } else {
-                return await activityLogService.withTransaction(work);
+                return await persistTopic(transaction, false);
+            }
+
+            const user = await User.findByPk(creatorId, { attributes: ['id', 'language'] });
+            await cosEtherpad.createTopic(topic.id, user.language, data.description);
+
+            try {
+                return await activityLogService.withTransaction((t) => persistTopic(t, true));
+            } catch (err) {
+                await cosEtherpad.deleteTopic(topic.id).catch(() => {});
+                throw err;
             }
         };
 
@@ -407,11 +414,6 @@ module.exports = function (app) {
                     topicId,
                     level: TopicMemberUser.LEVELS.read
                 }, { transaction: t });
-
-                await Topic.increment('memberCount', {
-                    where: { id: topicId },
-                    transaction: t
-                });
             }
         };
 
@@ -756,6 +758,7 @@ module.exports = function (app) {
                             SELECT
                                 ti."topicId",
                                 ti."ideationId",
+                                i."question",
                                 i."createdAt",
                                 i."deadline",
                                 i."creatorId"
@@ -1063,6 +1066,7 @@ module.exports = function (app) {
                         SELECT
                             ti."topicId",
                             ti."ideationId",
+                            i."question",
                             i."createdAt",
                             i."deadline",
                             i."creatorId",
@@ -1207,67 +1211,73 @@ module.exports = function (app) {
                 attributes: ['id', 'name', 'language']
             });
 
+            await cosEtherpad.createPadCopy(sourceTopicId, topic.id);
+            const attachments = await getTopicAttachments(sourceTopicId);
+
             let topicJoin;
-            await db.transaction(async function (t) {
-                await cosEtherpad.createPadCopy(sourceTopicId, topic.id);
-                await topic.save({ transaction: t });
-                await topic.addMemberUser(
-                    user.id,
-                    {
-                        through: {
-                            level: TopicMemberUser.LEVELS.admin
-                        },
-                        transaction: t
-                    }
-                );
-
-                const attachments = await getTopicAttachments(sourceTopicId);
-                topicJoin = await TopicJoin.create(
-                    {
-                        topicId: topic.id
-                    },
-                    {
-                        transaction: t
-                    }
-                );
-                for (const attachment of attachments) {
-                    const attachmentClone = await Attachment.create(
+            try {
+                await db.transaction(async function (t) {
+                    await topic.save({ transaction: t });
+                    await topic.addMemberUser(
+                        user.id,
                         {
-                            name: attachment.name,
-                            size: attachment.size,
-                            source: attachment.source,
-                            type: attachment.type,
-                            link: attachment.link,
-                            creatorId: attachment.creator.id
+                            through: {
+                                level: TopicMemberUser.LEVELS.admin
+                            },
+                            transaction: t
+                        }
+                    );
+
+                    topicJoin = await TopicJoin.create(
+                        {
+                            topicId: topic.id
                         },
                         {
                             transaction: t
                         }
                     );
+                    for (const attachment of attachments) {
+                        const attachmentClone = await Attachment.create(
+                            {
+                                name: attachment.name,
+                                size: attachment.size,
+                                source: attachment.source,
+                                type: attachment.type,
+                                link: attachment.link,
+                                creatorId: attachment.creator.id
+                            },
+                            {
+                                transaction: t
+                            }
+                        );
 
-                    await TopicAttachment.create(
+                        await TopicAttachment.create(
+                            {
+                                topicId: topic.id,
+                                attachmentId: attachmentClone.id
+                            },
+                            {
+                                transaction: t
+                            }
+                        );
+                    }
+
+                    await cosActivities.createActivity(
+                        topic,
+                        null,
                         {
-                            topicId: topic.id,
-                            attachmentId: attachmentClone.id
+                            type: 'User',
+                            id: userId,
+                            ip: activityContext?.ip
                         },
-                        {
-                            transaction: t
-                        }
+                        activityContext?.path,
+                        t
                     );
-                }
-
-                await cosActivities.createActivity(
-                    topic,
-                    null,
-                    {
-                        type: 'User',
-                        id: userId,
-                        ip: activityContext?.ip
-                    },
-                    activityContext?.path,
-                    t
-                );
-            });
+                });
+            } catch (err) {
+                await cosEtherpad.deleteTopic(topic.id).catch(() => {});
+                throw err;
+            }
 
             topic = await cosEtherpad.syncTopicWithPad(
                 topic.id,
@@ -1580,7 +1590,7 @@ module.exports = function (app) {
             if (orderBy) {
                 switch (orderBy) {
                     case 'membersCount':
-                        orderSql += ` muc.count ${order} `;
+                        orderSql += ` t."memberCount" ${order} `;
                         break;
                     case 'created':
                         orderSql += ` t."createdAt" ${order} `;
@@ -1707,6 +1717,7 @@ module.exports = function (app) {
                         SELECT
                             ti."topicId",
                             ti."ideationId",
+                            i."question",
                             i."createdAt",
                             i."deadline",
                             i."creatorId",

@@ -28,7 +28,7 @@ module.exports = function (sequelize, DataTypes) {
                 comment: 'Token expiration time, after that this entry is not relevant anymore',
                 allowNull: false,
                 defaultValue: function () {
-                    return new Date((new Date()).getTime() + (config.session.cookie.maxAge * 1000));
+                    return new Date(Date.now() + config.session.cookie.maxAge);
                 }
             }
         }

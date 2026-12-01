@@ -21,17 +21,26 @@ module.exports = function (app) {
      * The link is used in e-mails or other invite channels and handles redirection logic based on info sent.
      */
     app.get('/api/invite/view', async function (req, res) {
-        const email = req.query.email;
+        const rawEmail = req.query.email;
+        const email = typeof rawEmail === 'string' && rawEmail.trim() ? rawEmail.trim() : null;
         const topicId = req.query.topicId;
         const groupId = req.query.groupId;
 
+        if (topicId !== undefined && (typeof topicId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(topicId))) {
+            return res.badRequest('Invalid topicId');
+        }
+        if (groupId !== undefined && (typeof groupId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(groupId))) {
+            return res.badRequest('Invalid groupId');
+        }
+
         let userLoggedIn = null;
 
-        const userByEmail = await User
-            .findOne({
-                where: db.where(db.fn('lower', db.col('email')), db.fn('lower',email)),
+        const userByEmail = email
+            ? await User.findOne({
+                where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
                 include: [UserConnection]
-            });
+            })
+            : null;
 
         // There is a User logged in?
         if (req.user && req.user.userId) { // TODO: Move the check to some library

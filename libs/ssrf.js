@@ -55,6 +55,26 @@ const isPrivateIp = function (ip) {
                 return true;
             }
             const bigInt = addr6.bigInteger();
+            // Unspecified (:: / 0:0:0:0:0:0:0:0) and loopback (::1)
+            if (bigInt === 0n || bigInt === 1n) {
+                return true;
+            }
+            // Unique Local Address fc00::/7
+            if ((bigInt >> 121n) === 0x7en) {
+                return true;
+            }
+            // IPv4-compatible ::/96 and NAT64 64:ff9b::/96
+            const high96 = bigInt >> 32n;
+            if (high96 === 0n || high96 === 0x0064ff9b0000000000000000n) {
+                const v4num = Number(bigInt & 0xffffffffn);
+                const v4Str = [
+                    (v4num >>> 24) & 0xff,
+                    (v4num >>> 16) & 0xff,
+                    (v4num >>> 8) & 0xff,
+                    v4num & 0xff
+                ].join('.');
+                return isPrivateIPv4(v4Str);
+            }
             // Check ::ffff:0:0/96 range
             const v4MappedPrefix = BigInt('0xffff00000000');
             if ((bigInt >> BigInt(32)) === BigInt(0xffff) || bigInt === v4MappedPrefix) {
@@ -104,9 +124,7 @@ const getAllowedHosts = function (config) {
         if (region) {
             hosts.add(`${bucket}.s3.${region}.amazonaws.com`);
             hosts.add(`${bucket}.s3-${region}.amazonaws.com`);
-            hosts.add(`s3.${region}.amazonaws.com`);
         }
-        hosts.add('s3.amazonaws.com');
     }
 
     if (Array.isArray(config.services?.allowedDownloadHosts)) {

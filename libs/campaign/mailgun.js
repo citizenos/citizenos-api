@@ -24,7 +24,7 @@ function mailgun (options) {
     send: send
   };
 
-  function tweakPlaceholder (property, raw) {
+  function tweakPlaceholder (property) {
     return '%recipient.' + property + '%';
   }
 
@@ -32,7 +32,7 @@ function mailgun (options) {
     console.warn(noKey);
   }
 
-  function sendNoKey (model) {
+  function sendNoKey () {
     warnNoKey();
     throw new Error(noKey);
   }

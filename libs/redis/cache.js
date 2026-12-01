@@ -50,14 +50,18 @@ module.exports = function (client) {
     return Boolean(exp && exp > Date.now());
   };
 
-  const setPasswordChangedAt = async (userId, timestampMs, ttlSeconds = 30 * 24 * 3600) => {
-    if (!userId || !timestampMs) return;
+  const setPasswordChangedAt = async (userId, timestampMs, ttlSeconds) => {
+    if (!userId || timestampMs === null || timestampMs === undefined) return;
+    const effectiveTtl = ttlSeconds ?? (timestampMs === 0 ? 300 : 30 * 24 * 3600);
     const key = PASSWORD_CHANGED_AT_PREFIX + userId;
     if (isRedisReady(client)) {
-      await client.setEx(key, ttlSeconds, String(timestampMs));
+      await client.setEx(key, effectiveTtl, String(timestampMs));
       return;
     }
-    fallbackPwChanged.set(key, timestampMs);
+    fallbackPwChanged.set(key, {
+      value: timestampMs,
+      expiresAt: Date.now() + effectiveTtl * 1000,
+    });
   };
 
   const getPasswordChangedAt = async (userId) => {
@@ -65,9 +69,17 @@ module.exports = function (client) {
     const key = PASSWORD_CHANGED_AT_PREFIX + userId;
     if (isRedisReady(client)) {
       const val = await client.get(key);
-      return val ? Number(val) : null;
+      return val !== null ? Number(val) : null;
     }
-    return fallbackPwChanged.has(key) ? fallbackPwChanged.get(key) : null;
+    if (!fallbackPwChanged.has(key)) {
+      return null;
+    }
+    const entry = fallbackPwChanged.get(key);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      fallbackPwChanged.delete(key);
+      return null;
+    }
+    return entry.value;
   };
 
   return {

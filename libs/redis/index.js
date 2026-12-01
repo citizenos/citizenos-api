@@ -15,16 +15,32 @@ module.exports = function (app) {
   const redisConf = getRedisClientConfig(config);
   const client = createClient(redisConf);
 
+  let pingInterval = null;
+
   client.on("error", (err) => logger.error("Redis Client Error", err));
   client.on("end", () => {
     logger.log("Redis connection ended");
   });
   client.connect().then(() => {
-    const pingInterval = setInterval(() => {
+    pingInterval = setInterval(() => {
       client.ping().catch((err) => logger.error("Redis PING failed", err));
     }, PING_INTERVAL_MS);
     pingInterval.unref();
-  });
+  }).catch((err) => logger.error("Redis connect failed", err));
+
+  const close = async () => {
+    if (pingInterval) {
+      clearInterval(pingInterval);
+      pingInterval = null;
+    }
+    if (client.isOpen) {
+      try {
+        await client.quit();
+      } catch {
+        client.disconnect();
+      }
+    }
+  };
 
   const {
     setResetPasswordToken,
@@ -45,6 +61,7 @@ module.exports = function (app) {
     getRateLimitStore,
     getSpeedLimitStore,
     client,
+    close,
     setResetPasswordToken,
     getResetPasswordToken,
     deleteResetPasswordToken,

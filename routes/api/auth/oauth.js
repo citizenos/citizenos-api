@@ -20,7 +20,8 @@ module.exports = function (app) {
             passport.authenticate('google', {
                 scope: ['https://www.googleapis.com/auth/userinfo.email'],
                 prompt: 'select_account',
-                keepSessionInfo: true
+                keepSessionInfo: true,
+                state: true
             })(req, res, next);
         });
 
@@ -44,7 +45,8 @@ module.exports = function (app) {
             passport.authenticate('facebook', {
                 scope: ['email'],
                 keepSessionInfo: true,
-                display: req.query.display ? 'popup' : null
+                display: req.query.display ? 'popup' : null,
+                state: true
             })(req, res, next);
         });
 

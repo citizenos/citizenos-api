@@ -70,7 +70,10 @@ module.exports = function (app) {
         });
     });
 
-    const templateCache = {};
+    const MAX_TEMPLATE_CACHE_SIZE = 200;
+    const SAFE_TEMPLATE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+    const SAFE_LANGUAGE_RE = /^[a-z]{2}(-[a-z]{2})?$/;
+    const templateCache = new Map();
 
     /**
      * Resolve template (body and localization strings) based on template name and language.
@@ -85,35 +88,35 @@ module.exports = function (app) {
      * @private
      */
     const resolveTemplate = (template, language) => {
-        const lang = language ? language.toLowerCase() : 'en';
+        if (typeof template !== 'string' || !SAFE_TEMPLATE_NAME_RE.test(template)) {
+            throw new Error('Invalid email template name');
+        }
 
-        const pathTemplate = ':templateRoot/build/:template_:language.html'
-            .replace(':templateRoot', templateRoot)
-            .replace(':template', template)
-            .replace(':language', lang);
+        const rawLang = typeof language === 'string' ? language.toLowerCase() : 'en';
+        const lang = SAFE_LANGUAGE_RE.test(rawLang) ? rawLang : 'en';
 
-        const pathTemplateFallback = ':templateRoot/:template.html'
-            .replace(':templateRoot', templateRoot)
-            .replace(':template', template);
+        const resolvedRoot = path.resolve(templateRoot);
+        const pathTemplate = path.resolve(resolvedRoot, 'build', `${template}_${lang}.html`);
+        const pathTemplateFallback = path.resolve(resolvedRoot, `${template}.html`);
+        const pathTranslations = path.resolve(resolvedRoot, 'languages', `${lang}.json`);
+        const pathTranslationsFallback = path.resolve(resolvedRoot, 'languages', 'en.json');
 
-        const pathTranslations = ':templateRoot/languages/:language.json'
-            .replace(':templateRoot', templateRoot)
-            .replace(':language', lang);
+        for (const p of [pathTemplate, pathTemplateFallback, pathTranslations, pathTranslationsFallback]) {
+            if (!p.startsWith(resolvedRoot + path.sep)) {
+                throw new Error('Invalid email template path');
+            }
+        }
 
-        const pathTranslationsFallback = ':templateRoot/languages/:language.json'
-            .replace(':templateRoot', templateRoot)
-            .replace(':language', 'en');
+        const cachedTemplateObj = templateCache.get(pathTemplate);
+        if (cachedTemplateObj) {
+            return cachedTemplateObj;
+        }
 
         const templateObj = {
             body: null,
             translations: null,
             language: lang
         };
-
-        const cachedTemplateObj = templateCache[pathTemplate];
-        if (cachedTemplateObj) {
-            return cachedTemplateObj;
-        }
 
         // TODO: Rewrite to async FS operations
         try {
@@ -133,7 +136,11 @@ module.exports = function (app) {
             templateObj.translations = JSON.parse(fs.readFileSync(pathTranslationsFallback, { encoding: 'utf8' }));
         }
 
-        templateCache[pathTemplate] = templateObj;
+        if (templateCache.size >= MAX_TEMPLATE_CACHE_SIZE) {
+            const oldestKey = templateCache.keys().next().value;
+            templateCache.delete(oldestKey);
+        }
+        templateCache.set(pathTemplate, templateObj);
 
         return templateObj;
     };
@@ -346,10 +353,10 @@ module.exports = function (app) {
                 subject: 'Help request',
                 to: [config.email.supportTo || 'support@citizenos.com'],
                 replyTo: safeReplyTo,
-                linkedData: {
+                linkedData: Object.assign(_.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData), {
                     translations: template.translations,
-                },
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                }),
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
             }
         );
 
@@ -375,10 +382,10 @@ module.exports = function (app) {
             {
                 subject: 'Feedback',
                 to: [config.email.feedbackTo || 'support@citizenos.com'],
-                linkedData: {
+                linkedData: Object.assign(_.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData), {
                     translations: template.translations,
-                },
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                }),
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 message: data.message,
                 userId: data.userId
             }
@@ -563,7 +570,7 @@ module.exports = function (app) {
             // In case Topic has no title, just show the full url.
             topic.title = topic.title ? topic.title : linkViewInvite;
             topic.status = template.translations[statusKey];
-            let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+            const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
             const images = [
                 {
@@ -583,7 +590,7 @@ module.exports = function (app) {
                 memberCount: memberCount,
                 latestActivity: moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm'),
                 linkToApplication: linkToApplication,
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 styles: customStyles,
                 linkToPlatformText: template.translations.LAYOUT.LINK_TO_PLATFORM,
                 linkedData
@@ -830,7 +837,7 @@ module.exports = function (app) {
             // In case Topic has no title, just show the full url.
             group.name = group.name ? group.name : linkViewInvite;
 
-            let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+            const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
             const images = [
                 {
@@ -851,7 +858,7 @@ module.exports = function (app) {
                 latestActivity: moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm'),
                 linkViewGroup: linkViewInvite,
                 linkToApplication: linkToApplication,
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 styles: customStyles,
                 linkToPlatformText: template.translations.LAYOUT.LINK_TO_PLATFORM,
                 linkedData
@@ -1892,7 +1899,7 @@ module.exports = function (app) {
         };
 
         // Email to Parliament
-        let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+        const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
         linkedData.translations = template.translations;
 
         const emailToParliamentPromise = emailClient
@@ -1910,7 +1917,7 @@ module.exports = function (app) {
                     linkToApplication: linkToApplication,
                     topic: topic,
                     contact: contact,
-                    provider: EMAIL_OPTIONS_DEFAULT.provider,
+                    provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                     styles: customStyles,
                     linkedData
                 }
@@ -1942,7 +1949,7 @@ module.exports = function (app) {
                     linkToApplication: linkToApplication,
                     topic: topic,
                     contact: contact,
-                    provider: EMAIL_OPTIONS_DEFAULT.provider,
+                    provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                     styles: customStyles,
                     linkedData
                 }
@@ -2105,7 +2112,7 @@ module.exports = function (app) {
             // In case Topic has no title, just show the full url.
             topic.title = topic.title ? topic.title : linkViewTopic;
 
-            let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+            const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
             const images = [
                 {
@@ -2135,7 +2142,7 @@ module.exports = function (app) {
                 voteEndsAt: voteEndsAt,
                 linkViewTopic: linkViewTopic,
                 linkToApplication: linkToApplication,
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 styles: customStyles,
                 linkToPlatformText: template.translations.LAYOUT.LINK_TO_PLATFORM,
                 linkedData
@@ -2147,6 +2154,9 @@ module.exports = function (app) {
         return handleAllPromises(emailsSendPromises);
     };
     const _sendNewsletter = async (templateName) => {
+        if (typeof templateName !== 'string' || !SAFE_TEMPLATE_NAME_RE.test(templateName)) {
+            throw new Error('Invalid newsletter template name');
+        }
         const timer = ms => new Promise(res => setTimeout(res, ms));
 
         try {
@@ -2156,7 +2166,11 @@ module.exports = function (app) {
             let usersCount = (await db.query(`
             SELECT COUNT(u.id)
             FROM "Users" u
-            WHERE u.id NOT IN (SELECT "userId" FROM "UserNewsletters" WHERE "newsletterName" = :templateName)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM "UserNewsletters" un
+                WHERE un."userId" = u.id
+                AND un."newsletterName" = :templateName
+            )
             AND u.email IS NOT NULL
             AND u."deletedAt" IS NULL;
         `, {
@@ -2166,33 +2180,39 @@ module.exports = function (app) {
                 type: db.QueryTypes.SELECT,
                 raw: true,
                 nested: true
-            }))[0].count
+            }))[0].count;
             if (usersCount > 5000) {
                 usersCount = 5000;
             }
-            const loops = Math.ceil(usersCount / 50);
+            const maxLoops = Math.ceil(usersCount / 50);
             let loop = 0;
 
-            console.log(usersCount, loops);
+            logger.info('Sending newsletter batch count', templateName, usersCount, maxLoops);
 
-            while (loop < loops) {
+            while (loop < maxLoops) {
                 const users = (await db.query(`
                     SELECT u.id, u.name, u.language, u.email
                     FROM "Users" u
-                    WHERE u.id NOT IN (SELECT "userId" FROM "UserNewsletters" WHERE "newsletterName" = :templateName)
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM "UserNewsletters" un
+                        WHERE un."userId" = u.id
+                        AND un."newsletterName" = :templateName
+                    )
                     AND u.email IS NOT NULL
                     AND u."deletedAt" IS NULL
-                    OFFSET :offset
+                    ORDER BY u.id ASC
                     LIMIT 50;
                 `, {
                     replacements: {
-                        templateName,
-                        offset: loop * 50
+                        templateName
                     },
                     type: db.QueryTypes.SELECT,
                     raw: true,
                     nested: true
                 }));
+                if (!users.length) {
+                    break;
+                }
                 const emailsSendPromises = users.map(async (toUser) => {
                     if (!toUser.email) {
                         logger.info('Skipping invite e-mail to user as there is no email on the profile', toUser.email);
@@ -2209,7 +2229,7 @@ module.exports = function (app) {
                     // Handle Partner links
                     // TODO: could use Mu here...
                     const subject = template.translations.NEWSLETTER?.SUBJECT || 'Changes in the Citizen OS Platform User Experience'
-                    let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+                    const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
                     linkedData.translations = template.translations;
                     const images = [
                         {
@@ -2223,7 +2243,7 @@ module.exports = function (app) {
                         images: images,
                         toUser: toUser,
                         linkToApplication: linkToApplication,
-                        provider: EMAIL_OPTIONS_DEFAULT.provider,
+                        provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                         styles: customStyles,
                         linkToPlatformText: template.translations.LAYOUT.LINK_TO_PLATFORM,
                         linkedData
@@ -2237,9 +2257,9 @@ module.exports = function (app) {
                 loop++;
             }
         } catch (err) {
-            console.log('NEWSLETTER ERROR', err)
+            logger.error('NEWSLETTER ERROR', err);
         }
-    }
+    };
 
     const _sendRequestAddTopicGroup = async (request) => {
         const group = await Group.findOne({
@@ -2279,7 +2299,7 @@ module.exports = function (app) {
             // In case Topic has no title, just show the full url.
             topic.title = topic.title ? topic.title : linkViewTopic;
 
-            let linkedData = EMAIL_OPTIONS_DEFAULT.linkedData;
+            const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
 
             const token = cosJwt.getTokenRestrictedUse(
@@ -2315,7 +2335,7 @@ module.exports = function (app) {
                 linkRejectTopic: linkRejectTopic + '?token=' + encodeURIComponent(token),
                 linkViewTopic: linkViewTopic,
                 linkToApplication: linkToApplication,
-                provider: EMAIL_OPTIONS_DEFAULT.provider,
+                provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 styles: customStyles,
                 linkToPlatformText: template.translations.LAYOUT.LINK_TO_PLATFORM,
                 linkedData

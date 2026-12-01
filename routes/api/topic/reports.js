@@ -65,7 +65,7 @@ module.exports = function (app) {
      *
      * @see https://github.com/citizenos/citizenos-api/issues/5
      */
-    app.get(['/api/topics/:topicId/reports/:reportId', '/api/users/:userId/topics/:topicId/reports/:reportId'], topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
+    app.get(['/api/topics/:topicId/reports/:reportId', '/api/users/:userId/topics/:topicId/reports/:reportId'], loginCheck(), topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
         try {
             // Raw SQL: joins TopicReports with Topics using nested alias mapping
             const topicReports = await db
@@ -117,7 +117,7 @@ module.exports = function (app) {
     /**
      * Moderate a Topic - moderator approves a report, thus applying restrictions to the Topic
      */
-    app.post(['/api/topics/:topicId/reports/:reportId/moderate', '/api/users/:userId/topics/:topicId/reports/:reportId/moderate'], topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
+    app.post(['/api/topics/:topicId/reports/:reportId/moderate', '/api/users/:userId/topics/:topicId/reports/:reportId/moderate'], loginCheck(), topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
         const moderatedReasonType = req.body.type;
         const moderatedReasonText = req.body.text;
         try {
@@ -207,7 +207,7 @@ module.exports = function (app) {
      *
      * @see https://app.citizenos.com/en/topics/ac8b66a4-ca56-4d02-8406-5e19da73d7ce?argumentsPage=1
      */
-    app.post(['/api/topics/:topicId/reports/:reportId/resolve', '/api/users/:userId/topics/:topicId/reports/:reportId/resolve'], topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
+    app.post(['/api/topics/:topicId/reports/:reportId/resolve', '/api/users/:userId/topics/:topicId/reports/:reportId/resolve'], loginCheck(), topicService.hasVisibility(Topic.VISIBILITY.public), topicService.hasPermissionModerator(), async function (req, res, next) {
         const topicId = req.params.topicId;
         const reportId = req.params.reportId;
         try {

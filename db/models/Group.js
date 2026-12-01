@@ -76,7 +76,15 @@ module.exports = function (sequelize, DataTypes) {
             imageUrl: {
                 type: DataTypes.STRING,
                 allowNull: true,
-                comment: 'Group profile image url.'
+                comment: 'Group profile image url.',
+                validate: {
+                    isSafeUrl(value) {
+                        const { isValidImageUrl } = require('../../libs/util');
+                        if (!isValidImageUrl(value)) {
+                            throw new Error('Invalid imageUrl scheme');
+                        }
+                    }
+                }
             },
             country: {
                 type: DataTypes.STRING,

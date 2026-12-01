@@ -137,25 +137,10 @@ module.exports = function (app) {
             if (source !== Attachment.SOURCES.upload && !link) return res.badRequest('Missing attachment link');
             if (!name) return res.badRequest('Missing attachment name');
 
-            let urlObject;
-            if (link) urlObject = new URL(link);
-
-            let invalidLink = false;
-            switch (source) {
-                case Attachment.SOURCES.dropbox:
-                    if (!['www.dropbox.com', 'dropbox.com'].includes(urlObject.hostname)) invalidLink = true;
-                    break;
-                case Attachment.SOURCES.googledrive:
-                    if (!urlObject.hostname.endsWith('google.com')) invalidLink = true;
-                    break;
-                case Attachment.SOURCES.onedrive:
-                    if (urlObject.hostname !== '1drv.ms') invalidLink = true;
-                    break;
-                default:
-                    return res.badRequest('Invalid link source');
+            const { validateExternalAttachmentUrl } = app.get('util');
+            if (!Object.values(Attachment.SOURCES).includes(source) || source === Attachment.SOURCES.upload || !validateExternalAttachmentUrl(source, link)) {
+                return res.badRequest('Invalid link source');
             }
-
-            if (invalidLink) return res.badRequest('Invalid link source');
 
             let data = { name, type, size, source, link };
             data.creatorId = (ideation && ideation.allowAnonymous) ? null : userId;

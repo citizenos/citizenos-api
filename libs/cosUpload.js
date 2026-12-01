@@ -115,9 +115,17 @@ module.exports = function (app) {
                         if (accessPath) {
                             data.filename = accessPath.href;
                         }
-                        formdata.link = data.filename;
-                        formdata.size = data.size;
-                        return resolve(formdata);
+                        const safeUploadData = {
+                            link: data.filename,
+                            size: data.size
+                        };
+                        if (formdata.name !== undefined) {
+                            safeUploadData.name = formdata.name;
+                        }
+                        if (formdata.type !== undefined) {
+                            safeUploadData.type = formdata.type;
+                        }
+                        return resolve(safeUploadData);
                     } catch (err) {
                         isDone = true;
                         return reject(err);

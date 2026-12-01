@@ -207,6 +207,7 @@ module.exports = function (app) {
                             where: {
                                 id: parentId
                             },
+                            include: [buildParentInclude(req)],
                             transaction: t
                         });
 
@@ -971,6 +972,7 @@ module.exports = function (app) {
 
                 let data = await cosUpload.upload(req, `${topicId}_${commentId}`);
                 data.creatorId = userId;
+                data.source = Attachment.SOURCES.upload;
                 let attachment = Attachment.build(data);
 
                 await db.transaction(async function (t) {
@@ -1009,15 +1011,10 @@ module.exports = function (app) {
                 if (comment.creatorId !== userId) return res.forbidden('Insufficient permissions');
                 if (comment.Attachments && comment.Attachments.length >= attachmentLimit) return res.badRequest('Argument attachment limit reached', 2);
 
-                let invalidLink = false, urlObject;
-                if (link) urlObject = new URL(link);
-                switch (source) {
-                    case Attachment.SOURCES.dropbox: if (!['www.dropbox.com', 'dropbox.com'].includes(urlObject.hostname)) invalidLink = true; break;
-                    case Attachment.SOURCES.googledrive: if (urlObject.hostname.split('.').splice(-2).join('.') !== 'google.com') invalidLink = true; break;
-                    case Attachment.SOURCES.onedrive: if (urlObject.hostname !== '1drv.ms') invalidLink = true; break;
-                    default: return res.badRequest('Invalid link source');
+                const { validateExternalAttachmentUrl } = app.get('util');
+                if (!Object.values(Attachment.SOURCES).includes(source) || source === Attachment.SOURCES.upload || !validateExternalAttachmentUrl(source, link)) {
+                    return res.badRequest('Invalid link source');
                 }
-                if (invalidLink) return res.badRequest('Invalid link source');
 
                 let attachment = Attachment.build({ name, type, size, source, creatorId: userId, link });
                 await db.transaction(async function (t) {

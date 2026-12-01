@@ -638,7 +638,7 @@
         }
       }
     },
-    "/api/users/:userId/topics": {
+    "/api/users/{userId}/topics": {
       "post": {
         "tags": [
           "topic"
@@ -825,7 +825,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId": {
+    "/api/users/{userId}/topics/{topicId}": {
       "get": {
         "tags": [
           "topic"
@@ -1145,7 +1145,7 @@
         }
       }
     },
-    "/api/topics/:topicId": {
+    "/api/topics/{topicId}": {
       "get": {
         "tags": [
           "topic"
@@ -1204,7 +1204,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/join": {
+    "/api/users/{userId}/topics/{topicId}/join": {
       "put": {
         "tags": [
           "topic"
@@ -1277,7 +1277,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/join/:token": {
+    "/api/users/{userId}/topics/{topicId}/join/{token}": {
       "put": {
         "tags": [
           "topic"
@@ -1477,7 +1477,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/members/users": {
+    "/api/users/{userId}/topics/{topicId}/members/users": {
       "post": {
         "tags": [
           "topicMembers"
@@ -1634,7 +1634,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/members/users/:memberId": {
+    "/api/users/{userId}/topics/{topicId}/members/users/{memberId}": {
       "put": {
         "tags": [
           "topicMembers"
@@ -1755,7 +1755,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/members/groups": {
+    "/api/users/{userId}/topics/{topicId}/members/groups": {
       "post": {
         "tags": [
           "topicMembers"
@@ -1916,7 +1916,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/members/groups/:memberId": {
+    "/api/users/{userId}/topics/{topicId}/members/groups/{memberId}": {
       "put": {
         "tags": [
           "topicMembers"
@@ -2043,7 +2043,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/members": {
+    "/api/users/{userId}/topics/{topicId}/members": {
       "get": {
         "tags": [
           "topicMembers"
@@ -2175,7 +2175,7 @@
         }
       }
     },
-    "/api/topics/join/:token": {
+    "/api/topics/join/{token}": {
       "post": {
         "tags": [
           "topic"
@@ -2340,7 +2340,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/attachments": {
+    "/api/users/{userId}/topics/{topicId}/attachments": {
       "post": {
         "tags": [
           "attachments"
@@ -2506,7 +2506,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/attachments/:attachmentId": {
+    "/api/users/{userId}/topics/{topicId}/attachments/{attachmentId}": {
       "put": {
         "tags": [
           "attachments"
@@ -2642,7 +2642,7 @@
         }
       }
     },
-    "/api/topics/:topicId/attachments": {
+    "/api/topics/{topicId}/attachments": {
       "get": {
         "tags": [
           "attachments"
@@ -2702,7 +2702,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/comments": {
+    "/api/users/{userId}/topics/{topicId}/comments": {
       "post": {
         "tags": [
           "comments"
@@ -2803,7 +2803,7 @@
         }
       }
     },
-    "/api/v2/users/:userId/topics/:topicId/comments": {
+    "/api/v2/users/{userId}/topics/{topicId}/comments": {
       "get": {
         "tags": [
           "comments"
@@ -2894,7 +2894,7 @@
         }
       }
     },
-    "/api/v2/topics/:topicId/comments": {
+    "/api/v2/topics/{topicId}/comments": {
       "get": {
         "tags": [
           "comments"
@@ -2976,7 +2976,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/comments/:commentId": {
+    "/api/users/{userId}/topics/{topicId}/comments/{commentId}": {
       "put": {
         "tags": [
           "comments"
@@ -3102,7 +3102,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/comments/:commentId/reports": {
+    "/api/users/{userId}/topics/{topicId}/comments/{commentId}/reports": {
       "post": {
         "tags": [
           "comments"
@@ -3193,7 +3193,7 @@
         }
       }
     },
-    "/api/topics/:topicId/comments/:commentId/reports": {
+    "/api/topics/{topicId}/comments/{commentId}/reports": {
       "post": {
         "tags": [
           "comments"
@@ -3284,7 +3284,7 @@
         }
       }
     },
-    "/api/topics/:topicId/comments/:commentId/reports/:reportId": {
+    "/api/topics/{topicId}/comments/{commentId}/reports/{reportId}": {
       "get": {
         "tags": [
           "comments"
@@ -3358,7 +3358,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/comments/:commentId/reports/:reportId": {
+    "/api/users/{userId}/topics/{topicId}/comments/{commentId}/reports/{reportId}": {
       "get": {
         "tags": [
           "comments"
@@ -3432,7 +3432,7 @@
         }
       }
     },
-    "/api/topics/:topicId/comments/:commentId/reports/:reportId/moderate": {
+    "/api/topics/{topicId}/comments/{commentId}/reports/{reportId}/moderate": {
       "put": {
         "tags": [
           "comments"
@@ -3520,7 +3520,7 @@
         }
       }
     },
-    "/api/topics/:topicId/comments/:commentId/votes": {
+    "/api/topics/{topicId}/comments/{commentId}/votes": {
       "post": {
         "tags": [
           "comments"
@@ -3609,7 +3609,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/mentions": {
+    "/api/users/{userId}/topics/{topicId}/mentions": {
       "get": {
         "tags": [
           "mentions"
@@ -3691,7 +3691,7 @@
         }
       }
     },
-    "/api/topics/:topicId/mentions": {
+    "/api/topics/{topicId}/mentions": {
       "get": {
         "tags": [
           "mentions"
@@ -3755,7 +3755,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/votes": {
+    "/api/users/{userId}/topics/{topicId}/votes": {
       "post": {
         "tags": [
           "vote"
@@ -3874,7 +3874,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/votes/:voteId": {
+    "/api/users/{userId}/topics/{topicId}/votes/{voteId}": {
       "get": {
         "tags": [
           "vote"
@@ -4019,7 +4019,7 @@
         }
       }
     },
-    "/api/topics/:topicId/votes/:voteId": {
+    "/api/topics/{topicId}/votes/{voteId}": {
       "post": {
         "tags": [
           "vote"
@@ -4138,7 +4138,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/votes/:voteId/downloads/zip/final": {
+    "/api/users/{userId}/topics/{topicId}/votes/{voteId}/downloads/zip/final": {
       "get": {
         "tags": [
           "vote"
@@ -4182,7 +4182,7 @@
         }
       }
     },
-    "/api/topics/:topicId/votes/:voteId/downloads/zip/final": {
+    "/api/topics/{topicId}/votes/{voteId}/downloads/zip/final": {
       "get": {
         "tags": [
           "vote"
@@ -4217,7 +4217,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/votes/:voteId/delegations": {
+    "/api/users/{userId}/topics/{topicId}/votes/{voteId}/delegations": {
       "post": {
         "tags": [
           "vote"
@@ -4337,7 +4337,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/events": {
+    "/api/users/{userId}/topics/{topicId}/events": {
       "post": {
         "tags": [
           "events"
@@ -4492,7 +4492,7 @@
         }
       }
     },
-    "/api/topics/:topicId/events": {
+    "/api/topics/{topicId}/events": {
       "post": {
         "tags": [
           "events"
@@ -4629,7 +4629,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/events/:eventId": {
+    "/api/users/{userId}/topics/{topicId}/events/{eventId}": {
       "delete": {
         "tags": [
           "events"
@@ -4680,7 +4680,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/pin": {
+    "/api/users/{userId}/topics/{topicId}/pin": {
       "post": {
         "tags": [
           "pinned"
@@ -4762,7 +4762,7 @@
         }
       }
     },
-    "/api/topics/:topicId/activities": {
+    "/api/topics/{topicId}/activities": {
       "get": {
         "tags": [
           "activities"
@@ -4833,7 +4833,7 @@
         }
       }
     },
-    "/api/users/:userId/topics/:topicId/activities": {
+    "/api/users/{userId}/topics/{topicId}/activities": {
       "get": {
         "tags": [
           "activities"
@@ -4913,7 +4913,7 @@
         }
       }
     },
-    "/api/users/:userId/activities/unread": {
+    "/api/users/{userId}/activities/unread": {
       "get": {
         "tags": [
           "activities"
@@ -4973,7 +4973,7 @@
         }
       }
     },
-    "/api/users/:userId/activities": {
+    "/api/users/{userId}/activities": {
       "get": {
         "tags": [
           "activities"
@@ -5211,7 +5211,7 @@
         }
       }
     },
-    "/api/users/:userId/groups": {
+    "/api/users/{userId}/groups": {
       "post": {
         "tags": [
           "groups"
@@ -5449,7 +5449,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId": {
+    "/api/users/{userId}/groups/{groupId}": {
       "get": {
         "tags": [
           "groups"
@@ -5628,7 +5628,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/members/users": {
+    "/api/users/{userId}/groups/{groupId}/members/users": {
       "post": {
         "tags": [
           "groups"
@@ -5785,7 +5785,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/members/users/:memberId": {
+    "/api/users/{userId}/groups/{groupId}/members/users/{memberId}": {
       "put": {
         "tags": [
           "groups"
@@ -5906,7 +5906,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/topics": {
+    "/api/users/{userId}/groups/{groupId}/topics": {
       "get": {
         "tags": [
           "groups"
@@ -6059,7 +6059,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/join": {
+    "/api/users/{userId}/groups/{groupId}/join": {
       "put": {
         "tags": [
           "topic"
@@ -6132,7 +6132,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/join/:token": {
+    "/api/users/{userId}/groups/{groupId}/join/{token}": {
       "put": {
         "tags": [
           "topic"
@@ -6214,7 +6214,7 @@
         }
       }
     },
-    "/api/groups/join/:token": {
+    "/api/groups/join/{token}": {
       "post": {
         "tags": [
           "topic"
@@ -6418,7 +6418,7 @@
         }
       }
     },
-    "/api/groups/:groupId/activities": {
+    "/api/groups/{groupId}/activities": {
       "get": {
         "tags": [
           "activities"
@@ -6489,7 +6489,7 @@
         }
       }
     },
-    "/api/users/:userId/groups/:groupId/activities": {
+    "/api/users/{userId}/groups/{groupId}/activities": {
       "get": {
         "tags": [
           "activities"
@@ -6717,7 +6717,7 @@
         }
       }
     },
-    "/api/partners/:partnerId/topics/:sourcePartnerObjectId": {
+    "/api/partners/{partnerId}/topics/{sourcePartnerObjectId}": {
       "get": {
         "tags": [
           "partners"
@@ -6773,7 +6773,7 @@
         }
       }
     },
-    "/api/users/:userId": {
+    "/api/users/{userId}": {
       "put": {
         "tags": [
           "users"
@@ -6906,7 +6906,7 @@
         }
       }
     },
-    "/api/users/:userId/consents": {
+    "/api/users/{userId}/consents": {
       "post": {
         "tags": [
           "users"
@@ -7031,7 +7031,7 @@
         }
       }
     },
-    "/api/users/:userId/consents/:partnerId": {
+    "/api/users/{userId}/consents/{partnerId}": {
       "delete": {
         "tags": [
           "users"

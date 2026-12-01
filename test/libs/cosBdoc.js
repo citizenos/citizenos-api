@@ -9,7 +9,6 @@ suite('cosBdoc', function () {
     const logger = app.get('logger');
     const fs = app.get('fs');
     const cosBdoc = app.get('cosSignature');
-    const smartId = app.get('smartId');
     const mobileId = app.get('mobileId');
     const util = app.get('util');
     const _ = app.get('lodash');

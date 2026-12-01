@@ -174,7 +174,8 @@ module.exports = function (app) {
                     clientSecret: config.passport.google.clientSecret,
                     callbackURL: urlLib.getApi(config.passport.google.callbackUrl),
                     userProfileURL: 'https://www.googleapis.com/oauth2/v3/userinfo',
-                    passReqToCallback: true // http://passportjs.org/guide/authorize/#association_in_verify_callback
+                    passReqToCallback: true, // http://passportjs.org/guide/authorize/#association_in_verify_callback
+                    state: true
                 },
                 async function (req, accessToken, refreshToken, profile, done) {
                     logger.debug('Google responded for user id:', profile?.id);
@@ -200,7 +201,8 @@ module.exports = function (app) {
                     callbackURL: urlLib.getApi(config.passport.facebook.callbackUrl),
                     enableProof: true,
                     profileFields: ['id', 'displayName', 'cover', 'email'],
-                    passReqToCallback: true
+                    passReqToCallback: true,
+                    state: true
                 },
                 async function (req, accessToken, refreshToken, profile, done) {
                     logger.info('Facebook responded for user id:', profile?.id);

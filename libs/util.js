@@ -41,6 +41,8 @@ const JWT_REGEX = /\beyJ[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\b/g
 const SENSITIVE_KEY_NAMES = new Set([
     'cookie',
     'set-cookie',
+    'sessionid',
+    'app.sid',
     'authorization',
     'x-api-key',
     'password',
@@ -301,13 +303,86 @@ const streamToString = function (readableStream) {
 
 const capitalizeFirstLetter = (str) => {
     return str[0].toUpperCase() + str.slice(1);
-  }
+};
+
+const sanitizeCsvCell = (value) => {
+    if (Array.isArray(value)) {
+        return value.map((item) => sanitizeCsvCell(item));
+    }
+    if (typeof value === 'string' && (/^[\t\r]*[=+\-@]/.test(value) || /^[\t\r]/.test(value))) {
+        return `'${value}`;
+    }
+    return value;
+};
+
+const sanitizeCsvRow = (row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return sanitizeCsvCell(row);
+    }
+    const sanitized = {};
+    for (const key of Object.keys(row)) {
+        sanitized[key] = sanitizeCsvCell(row[key]);
+    }
+    return sanitized;
+};
+
+const isValidImageUrl = (value) => {
+    if (value === null || value === undefined || value === '') {
+        return true;
+    }
+    if (typeof value !== 'string') {
+        return false;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return true;
+    }
+    if (trimmed.startsWith('/')) {
+        return !trimmed.startsWith('//');
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return ['https:', 'http:'].includes(parsed.protocol);
+    } catch {
+        return false;
+    }
+};
+
+const validateExternalAttachmentUrl = (source, link) => {
+    if (!link || typeof link !== 'string') {
+        return false;
+    }
+    let urlObject;
+    try {
+        urlObject = new URL(link);
+    } catch {
+        return false;
+    }
+    if (!['https:', 'http:'].includes(urlObject.protocol)) {
+        return false;
+    }
+    const host = urlObject.hostname.toLowerCase();
+    switch (source) {
+        case 'dropbox':
+            return ['www.dropbox.com', 'dropbox.com'].includes(host);
+        case 'googledrive':
+            return host === 'google.com' || host.endsWith('.google.com');
+        case 'onedrive':
+            return host === '1drv.ms';
+        default:
+            return false;
+    }
+};
 
 module.exports.emailToDisplayName = emailToDisplayName;
 module.exports.emailToMaskedEmail = emailToMaskedEmail;
 module.exports.maskLogData = maskLogData;
 module.exports.wrapLogger = wrapLogger;
 module.exports.escapeHtml = escapeHtml;
+module.exports.sanitizeCsvCell = sanitizeCsvCell;
+module.exports.sanitizeCsvRow = sanitizeCsvRow;
+module.exports.isValidImageUrl = isValidImageUrl;
+module.exports.validateExternalAttachmentUrl = validateExternalAttachmentUrl;
 module.exports.randomString = randomString;
 module.exports.randomNumber = randomNumber;
 module.exports.randomPid = randomPid;

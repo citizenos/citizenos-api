@@ -160,7 +160,7 @@ module.exports = function (app) {
             issuedAtMs: Date.now(),
             scope: 'all'
         }, config.session.privateKey, {
-            expiresIn: config.session.cookie.maxAge,
+            expiresIn: Math.max(1, Math.floor(config.session.cookie.maxAge / 1000)),
             algorithm: config.session.algorithm
         });
         res.cookie(config.session.name, authToken, Object.assign({ secure: req.secure }, config.session.cookie));
@@ -497,18 +497,24 @@ module.exports = function (app) {
     };
 
     const getIdCardCert = async (res, token) => {
-        const idReq = await superagent.get(config.services.idCard.serviceUrl)
-            .query({ token })
-            .set('X-API-KEY', config.services.idCard.apiKey)
-            .catch(function (error) {
-                if (error && error.response && error.response.body) {
-                    return res.badRequest(error.response.body.status.message);
-                } else {
-                    throw new Error(error);
-                }
-            });
+        try {
+            const idReq = await superagent.get(config.services.idCard.serviceUrl)
+                .query({ token })
+                .set('X-API-KEY', config.services.idCard.apiKey);
 
-        return idReq.body.data.user;
+            return idReq.body.data.user;
+        } catch (error) {
+            if (error?.response?.body?.status?.message) {
+                const err = new Error(error.response.body.status.message, { cause: error });
+                err.name = 'ValidationError';
+                err.status = 400;
+                throw err;
+            }
+            if (error instanceof Error) {
+                throw error;
+            }
+            throw new Error(String(error), { cause: error });
+        }
     };
 
     const getIdCardCertStatus = async (res, token, cert, req) => {

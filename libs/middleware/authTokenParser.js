@@ -80,18 +80,33 @@ module.exports = function (req, res, next) {
                 const tokenUserId = tokenData.userId || tokenData.id;
                 if (tokenUserId) {
                     let passwordChangedAtMs = redisCache?.getPasswordChangedAt ? await redisCache.getPasswordChangedAt(tokenUserId) : null;
-                    if (!passwordChangedAtMs && User && User.findByPk) {
+                    if (passwordChangedAtMs === null && User && User.findByPk) {
                         const dbUser = await User.findByPk(tokenUserId, { attributes: ['id', 'passwordChangedAt'] });
-                        if (dbUser && dbUser.passwordChangedAt) {
+                        if (!dbUser) {
+                            if (redisCache?.setPasswordChangedAt) {
+                                await redisCache.setPasswordChangedAt(tokenUserId, Date.now());
+                            }
+                            res.clearCookie(config.session.name, {
+                                path: config.session.cookie.path,
+                                domain: config.session.cookie.domain
+                            });
+                            return next();
+                        }
+                        if (dbUser.passwordChangedAt) {
                             passwordChangedAtMs = new Date(dbUser.passwordChangedAt).getTime();
                             if (redisCache?.setPasswordChangedAt) {
                                 await redisCache.setPasswordChangedAt(tokenUserId, passwordChangedAtMs);
+                            }
+                        } else {
+                            passwordChangedAtMs = 0;
+                            if (redisCache?.setPasswordChangedAt) {
+                                await redisCache.setPasswordChangedAt(tokenUserId, 0, 300);
                             }
                         }
                     }
 
                     const tokenIssuedAtMs = tokenData.issuedAtMs || (tokenData.iat ? tokenData.iat * 1000 : 0);
-                    if (passwordChangedAtMs && tokenIssuedAtMs < passwordChangedAtMs) {
+                    if (passwordChangedAtMs > 0 && tokenIssuedAtMs < passwordChangedAtMs) {
                         res.clearCookie(config.session.name, {
                             path: config.session.cookie.path,
                             domain: config.session.cookie.domain

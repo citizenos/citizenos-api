@@ -71,9 +71,14 @@ module.exports = function (app) {
             sortSql += ` tm.name ASC `;
         }
 
+        const escapedSearch = search ? search.replace(/[\\%_]/g, '\\$&') : null;
         let where = '';
-        if (search) {
-            where = ` WHERE tm.name ILIKE :search OR tm.email ILIKE :search `
+        if (escapedSearch) {
+            if (req.user?.moderator) {
+                where = ` WHERE tm.name ILIKE :search ESCAPE '\\' OR tm.email ILIKE :search ESCAPE '\\' `;
+            } else {
+                where = ` WHERE tm.name ILIKE :search ESCAPE '\\' `;
+            }
         }
 
         let dataForModeratorAndAdmin = '';
@@ -157,7 +162,7 @@ module.exports = function (app) {
                         replacements: {
                             topicId: req.params.topicId,
                             userId: req.user?.userId,
-                            search: '%' + search + '%',
+                            search: escapedSearch ? `%${escapedSearch}%` : undefined,
                             limit,
                             offset
                         },
@@ -526,6 +531,7 @@ module.exports = function (app) {
         try {
             const allowedGroups = await checkPermissionsForGroups(groupIds, req.user.userId, 'admin'); // Checks if all groups are allowed
             if (allowedGroups && allowedGroups[0]) {
+                const groupIdsToInvite = [];
                 await db.transaction(async function (t) {
 
                     const topic = await topicService.getById(topicId, null, { transaction: t });
@@ -535,7 +541,8 @@ module.exports = function (app) {
                             groupId: {
                                 [Op.in]: groupIds
                             }
-                        }
+                        },
+                        transaction: t
                     });
                     const findOrCreateTopicMemberGroups = allowedGroups.map(function (group) {
                         const member = members.find(o => o.groupId === group.id);
@@ -550,12 +557,11 @@ module.exports = function (app) {
                             );
                     });
 
-                    const groupIdsToInvite = [];
                     const memberGroupActivities = [];
                     const results = await Promise.allSettled(findOrCreateTopicMemberGroups);
                     results.forEach((inspection) => {
-                        const member = inspection.value[0];
                         if (inspection.status === 'fulfilled') {
+                            const member = inspection.value[0];
                             const exists = excisitingMembers.find((item) => {
                                 return item.groupId === member.groupId
                             });
@@ -580,19 +586,24 @@ module.exports = function (app) {
                                 memberGroupActivities.push(addActivity);
                             }
                         } else {
-                            logger.error('Adding Group failed', inspection.reason());
+                            logger.error('Adding Group failed', inspection.reason);
                         }
                     });
                     await Promise.all(memberGroupActivities);
-                    const emailResult = await emailLib.sendTopicMemberGroupCreate(groupIdsToInvite, req.user.userId, topicId);
-                    if (emailResult && emailResult.errors) {
-                        logger.error('ERRORS', emailResult.errors);
-                    }
-
-                    t.afterCommit(() => {
-                        return res.created();
-                    });
                 });
+
+                if (groupIdsToInvite.length) {
+                    try {
+                        const emailResult = await emailLib.sendTopicMemberGroupCreate(groupIdsToInvite, req.user.userId, topicId);
+                        if (emailResult && emailResult.errors) {
+                            logger.error('ERRORS', emailResult.errors);
+                        }
+                    } catch (emailErr) {
+                        logger.error('Sending Topic member group email failed', emailErr);
+                    }
+                }
+
+                return res.created();
             } else {
                 return res.forbidden();
             }
@@ -621,29 +632,33 @@ module.exports = function (app) {
         const topicId = req.params.topicId;
 
         try {
-            const topicAdminMembers = await TopicMemberUser
-                .findAll({
+            await db.transaction(async function (t) {
+                const topicAdminMembers = await TopicMemberUser.findAll({
                     where: {
                         topicId: topicId,
                         level: TopicMemberUser.LEVELS.admin
                     },
                     attributes: ['userId'],
+                    transaction: t,
+                    lock: t.LOCK.UPDATE,
                     raw: true
                 });
-            const topicMemberUser = await TopicMemberUser.findOne({
-                where: {
-                    topicId: topicId,
-                    userId: memberId
+                const topicMemberUser = await TopicMemberUser.findOne({
+                    where: {
+                        topicId: topicId,
+                        userId: memberId
+                    },
+                    transaction: t
+                });
+
+                if (topicAdminMembers && topicAdminMembers.length === 1 && topicAdminMembers.find(m => m.userId === memberId)) {
+                    const err = new Error('Cannot revoke admin permissions from the last admin member.');
+                    err.statusCode = 400;
+                    throw err;
                 }
-            });
 
-            if (topicAdminMembers && topicAdminMembers.length === 1 && topicAdminMembers.find(m => m.userId === memberId)) {
-                return res.badRequest('Cannot revoke admin permissions from the last admin member.');
-            }
-
-            // TODO: UPSERT - sequelize has "upsert" from new version, use that if it works - http://sequelize.readthedocs.org/en/latest/api/model/#upsert
-            if (topicMemberUser) {
-                await db.transaction(async function (t) {
+                // TODO: UPSERT - sequelize has "upsert" from new version, use that if it works - http://sequelize.readthedocs.org/en/latest/api/model/#upsert
+                if (topicMemberUser) {
                     topicMemberUser.level = newLevel;
 
                     await cosActivities.updateActivity(
@@ -661,20 +676,20 @@ module.exports = function (app) {
                     await topicMemberUser.save({
                         transaction: t
                     });
+                } else {
+                    await TopicMemberUser.create({
+                        topicId: topicId,
+                        userId: memberId,
+                        level: newLevel
+                    }, { transaction: t });
+                }
+            });
 
-                    t.afterCommit(() => {
-                        return res.ok();
-                    });
-                });
-            } else {
-                await TopicMemberUser.create({
-                    topicId: topicId,
-                    userId: memberId,
-                    level: newLevel
-                });
-                return res.ok();
-            }
+            return res.ok();
         } catch (e) {
+            if (e && e.statusCode === 400) {
+                return res.badRequest(e.message);
+            }
             return next(e);
         }
     });
@@ -741,22 +756,9 @@ module.exports = function (app) {
         const topicId = req.params.topicId;
         const memberId = req.params.memberId;
         try {
-            const result = await TopicMemberUser.findAll({
-                where: {
-                    topicId: topicId,
-                    level: TopicMemberUser.LEVELS.admin
-                },
-                attributes: ['userId'],
-                raw: true
-            });
-
-            // At least 1 admin member has to remain at all times..
-            if (result.length === 1 && result.find(r => r.userId === memberId)) {
-                return res.badRequest('Cannot delete the last admin member.', 10);
-            }
             // TODO: Used to use TopicMemberUser.destroy, but that broke when moving 2.x->3.x - https://github.com/sequelize/sequelize/issues/4465
             // NOTE: Postgres does not support LIMIT for DELETE, thus the hidden "ctid" column and subselect is used
-            const topicMemberUser = await db
+            const topicMemberUsers = await db
                 .query(
                     `SELECT
                         t.id as "Topic.id",
@@ -803,16 +805,36 @@ module.exports = function (app) {
                     }
                 );
 
-            const topic = Topic.build(topicMemberUser.Topic);
+            const row = topicMemberUsers && topicMemberUsers[0];
+            const topic = Topic.build(row ? row.Topic : {});
             if (topic.status === Topic.STATUSES.closed && req.user.userId !== memberId) {
                 return res.forbidden();
             }
-            const user = User.build(topicMemberUser.User);
+            const user = User.build(row ? row.User : {});
             topic.dataValues.id = topicId;
             user.dataValues.id = memberId;
 
             await db
                 .transaction(async function (t) {
+                    const result = await TopicMemberUser.findAll({
+                        where: {
+                            topicId: topicId,
+                            level: TopicMemberUser.LEVELS.admin
+                        },
+                        attributes: ['userId'],
+                        transaction: t,
+                        lock: t.LOCK.UPDATE,
+                        raw: true
+                    });
+
+                    // At least 1 admin member has to remain at all times..
+                    if (result.length === 1 && result.find(r => r.userId === memberId)) {
+                        const err = new Error('Cannot delete the last admin member.');
+                        err.statusCode = 400;
+                        err.code = 10;
+                        throw err;
+                    }
+
                     if (memberId === req.user.userId) {
                         // User leaving a Topic
                         logger.debug('Member is leaving the Topic', {
@@ -863,6 +885,9 @@ module.exports = function (app) {
                     });
                 });
         } catch (err) {
+            if (err && err.statusCode === 400) {
+                return res.badRequest(err.message, err.code);
+            }
             return next(err);
         }
     });
@@ -942,9 +967,10 @@ module.exports = function (app) {
                             nest: true
                         }
                     );
-                const topic = Topic.build(topicMemberGroup.Topic);
+                const row = topicMemberGroup && topicMemberGroup[0];
+                const topic = Topic.build(row ? row.Topic : {});
                 topic.dataValues.id = topicId;
-                const group = Group.build(topicMemberGroup.Group);
+                const group = Group.build(row ? row.Group : {});
                 group.dataValues.id = memberId;
 
                 await db.transaction(async function (t) {
@@ -980,16 +1006,12 @@ module.exports = function (app) {
                                     groupId: memberId
                                 },
                                 type: db.QueryTypes.DELETE,
+                                transaction: t,
                                 raw: true
                             }
-                            );
+                        );
 
-                            await Topic.decrement('memberCount', {
-                            where: { id: topicId },
-                            transaction: t
-                            });
-
-                            t.afterCommit(() => res.ok());
+                    t.afterCommit(() => res.ok());
                 });
             } else {
                 return res.forbidden();

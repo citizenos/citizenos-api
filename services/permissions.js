@@ -174,7 +174,7 @@ module.exports = function (app) {
         return async function (req, res, next) {
             const topicId = req.params.topicId;
             const userId = req.user?.userId;
-            if (!topicId || !userId) return res.unauthorised();
+            if (!topicId || !userId || req.user?.scope === 'partner') return res.unauthorised();
 
             try {
                 const result = await _isModerator(topicId, userId);

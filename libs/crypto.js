@@ -204,6 +204,7 @@ const _getHashType = function (hash) {
 const LEGACY_ALGORITHM = 'aes-256-ctr';
 const GCM_ALGORITHM = 'aes-256-gcm';
 const GCM_IV_LENGTH = 12;
+const GCM_TAG_LENGTH = 16;
 const GCM_PREFIX = 'gcm';
 
 const _deriveAesKey = (secret) => {
@@ -213,7 +214,7 @@ const _deriveAesKey = (secret) => {
 const _encrypt = (secret, data) => {
     const key = _deriveAesKey(secret);
     const iv = crypto.randomBytes(GCM_IV_LENGTH);
-    const cipher = crypto.createCipheriv(GCM_ALGORITHM, key, iv);
+    const cipher = crypto.createCipheriv(GCM_ALGORITHM, key, iv, { authTagLength: GCM_TAG_LENGTH });
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
     const authTag = cipher.getAuthTag();
 
@@ -234,7 +235,13 @@ const _decrypt = (secret, data) => {
         const iv = Buffer.from(parts[1], 'hex');
         const authTag = Buffer.from(parts[2], 'hex');
         const ciphertext = Buffer.from(parts[3], 'hex');
-        const decipher = crypto.createDecipheriv(GCM_ALGORITHM, key, iv);
+        if (iv.length !== GCM_IV_LENGTH) {
+            throw new Error('Invalid IV length');
+        }
+        if (authTag.length !== GCM_TAG_LENGTH) {
+            throw new Error('Invalid authentication tag length');
+        }
+        const decipher = crypto.createDecipheriv(GCM_ALGORITHM, key, iv, { authTagLength: GCM_TAG_LENGTH });
         decipher.setAuthTag(authTag);
         const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 
@@ -244,8 +251,14 @@ const _decrypt = (secret, data) => {
     // Legacy AES-256-CTR fallback for reading pre-upgrade tokens during rotation
     const keyBase64 = crypto.createHash('sha256').update(String(secret)).digest('base64');
     const textParts = data.split(':');
-    const iv = Buffer.from(textParts.shift(), 'hex');
-    const encryptedText = Buffer.from(textParts.join(':'), 'hex');
+    if (textParts.length !== 2) {
+        throw new Error('Invalid legacy encrypted payload');
+    }
+    const iv = Buffer.from(textParts[0], 'hex');
+    if (iv.length !== 16) {
+        throw new Error('Invalid legacy IV length');
+    }
+    const encryptedText = Buffer.from(textParts[1], 'hex');
     const decipher = crypto.createDecipheriv(LEGACY_ALGORITHM, Buffer.from(keyBase64, 'base64'), iv);
     const decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
 

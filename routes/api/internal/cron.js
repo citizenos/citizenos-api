@@ -1,6 +1,9 @@
+'use strict';
+
 const cron = require('node-cron');
 
 module.exports = function (app) {
+    const logger = app.get('logger');
     const models = app.get('models');
     const db = models.sequelize;
     const Sequelize = require('sequelize');
@@ -78,7 +81,7 @@ module.exports = function (app) {
                 );
             return users;
         } catch (err) {
-            console.log(err);
+            logger.error('Cron getTopicMembers error', err);
         }
     };
     const sendVoteReminder = async function () {
@@ -112,16 +115,28 @@ module.exports = function (app) {
                 if (users && users.length) {
                     const topicVote = await TopicVote.findOne({ where: { voteId: vote.id } });
                     if (topicVote) {
-                        emailLib.sendVoteReminder(users, vote, topicVote.topicId);
+                        await emailLib.sendVoteReminder(users, vote, topicVote.topicId);
                     }
                 }
             }
         } catch (err) {
-            console.error('Cron error: ', err);
+            logger.error('Cron error', err);
         }
-    }
-    cron.schedule('* * * * *', async () => {
-        /* Send Vote reminder notifications*/
-        sendVoteReminder();
+    };
+
+    let isRunning = false;
+    const voteReminderTask = cron.schedule('* * * * *', async () => {
+        /* Send Vote reminder notifications */
+        if (isRunning) return;
+        isRunning = true;
+        try {
+            await sendVoteReminder();
+        } finally {
+            isRunning = false;
+        }
     });
+
+    const cronTasks = app.get('cronTasks') || [];
+    cronTasks.push(voteReminderTask);
+    app.set('cronTasks', cronTasks);
 };

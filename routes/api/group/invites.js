@@ -303,17 +303,16 @@ module.exports = function (app) {
 
         const permissions = await _hasPermission(groupId, userId, GroupMemberUser.LEVELS.read, null, null);
 
-        // User is not member and can only get own result
-        if (!permissions) {
-            where = ` AND giu."userId" = :userId `;
-        }
-
         let dataForTopicAdminAndModerator = '';
+        const isGroupAdminOrModerator = Boolean(permissions && (permissions.group.level === GroupMemberUser.LEVELS.admin || permissions.group.isModerator));
 
-        if (permissions && (permissions.group.level === GroupMemberUser.LEVELS.admin || permissions.group.isModerator)) {
+        if (isGroupAdminOrModerator) {
             dataForTopicAdminAndModerator = `
             u.email as "user.email",
             `;
+        } else {
+            // Only group admins or moderators may view pending invites for other users
+            where += ` AND giu."userId" = :userId `;
         }
 
         const invites = await db
@@ -504,20 +503,6 @@ module.exports = function (app) {
                 return res.gone(`The invite has expired. Invites are valid for ${GroupInviteUser.VALID_DAYS} days`, 2);
             }
         }
-
-        // At this point we can already confirm users e-mail
-        await User
-            .update(
-                {
-                    emailIsVerified: true
-                }, {
-                where: {
-                    id: invite.userId
-                },
-                fields: ['emailIsVerified'],
-                limit: 1
-            }
-            );
 
         // User has not been registered by a person but was created by the system on invite - https://github.com/citizenos/citizenos-fe/issues/773
         if (!invite.user.password && invite.user.source === User.SOURCES.citizenos && !invite.user.UserConnections.length) {
