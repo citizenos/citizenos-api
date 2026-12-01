@@ -614,6 +614,59 @@ module.exports = function (app) {
         return response;
     };
 
+    const _resolveOcspTimemarkUrl = function (certOcspUrl, configuredTimemarkUrl) {
+        if (!certOcspUrl || typeof certOcspUrl !== 'string') {
+            return { primaryUrl: configuredTimemarkUrl, fallbackUrl: null };
+        }
+        let certParsed;
+        let configuredParsed;
+        try {
+            certParsed = new URL(certOcspUrl);
+        } catch {
+            return { primaryUrl: configuredTimemarkUrl, fallbackUrl: null };
+        }
+        if (certParsed.protocol !== 'http:' && certParsed.protocol !== 'https:') {
+            return { primaryUrl: configuredTimemarkUrl, fallbackUrl: null };
+        }
+        try {
+            configuredParsed = configuredTimemarkUrl ? new URL(configuredTimemarkUrl) : null;
+        } catch {
+            configuredParsed = null;
+        }
+        const certHost = certParsed.hostname.toLowerCase();
+        const configuredHost = configuredParsed ? configuredParsed.hostname.toLowerCase() : '';
+        // Use the certificate's own AIA OCSP URL when it belongs to a different trust provider (e.g. Zetes eidpki.ee vs SK sk.ee)
+        if (configuredHost && configuredHost.endsWith('.sk.ee') && !certHost.endsWith('.sk.ee')) {
+            return { primaryUrl: certOcspUrl, fallbackUrl: null };
+        }
+        return {
+            primaryUrl: configuredTimemarkUrl || certOcspUrl,
+            fallbackUrl: configuredTimemarkUrl && certOcspUrl !== configuredTimemarkUrl ? certOcspUrl : null
+        };
+    };
+
+    const _getOcspResponse = async function (xades) {
+        const certOcspUrl = xades.certificate && xades.certificate.ocspUrl;
+        const { primaryUrl, fallbackUrl } = _resolveOcspTimemarkUrl(certOcspUrl, config.services.signature.timemarkUrl);
+        const primaryHades = primaryUrl === config.services.signature.timemarkUrl
+            ? hades
+            : hades.with({ timemarkUrl: primaryUrl });
+        try {
+            const ocspRes = await primaryHades.timemark(xades);
+            const certStatus = ocspRes && ocspRes.certificates && ocspRes.certificates[0] && ocspRes.certificates[0].status;
+            if (certStatus === 'unknown' && fallbackUrl) {
+                return hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+            }
+            return ocspRes;
+        } catch (err) {
+            if (fallbackUrl) {
+                logger.warn('Primary timemarkUrl OCSP failed, falling back to certificate AIA ocspUrl', fallbackUrl, err.message);
+                return hades.with({ timemarkUrl: fallbackUrl }).timemark(xades);
+            }
+            throw err;
+        }
+    };
+
     const _handleSigningResult = async function (voteId, userId, voteOptions, signatureId, signature, hash) {
         try {
             const signatureData = await Signature
@@ -630,7 +683,7 @@ module.exports = function (app) {
             const xades = Xades.parse(signatureData.data);
             xades.setSignature(Buffer.from(signature, 'base64'));
             xades.setTimestamp(await hades.timestamp(xades));
-            xades.setOcspResponse(await hades.timemark(xades));
+            xades.setOcspResponse(await _getOcspResponse(xades));
 
             // Attempt to get the user container - our updated function will handle missing files gracefully
             const container = await _getUserContainer(voteId, userId, voteOptions, hash);
@@ -1302,6 +1355,7 @@ module.exports = function (app) {
         getFinalBdoc: _getFinalBdoc,
         getFinalZip: _getFinalZip,
         deleteFinalBdoc: _deleteFinalBdoc,
-        createVoteFiles: _createVoteFiles
+        createVoteFiles: _createVoteFiles,
+        resolveOcspTimemarkUrl: _resolveOcspTimemarkUrl
     };
 };

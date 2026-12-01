@@ -1070,4 +1070,119 @@ suite('Security Audit Regression (Phase 6)', function () {
         assert.equal(new Set(sentHashes).size, 5);
         assert.isAbove(new Set(challengeIds).size, 1);
     });
+
+    test('ID-card vote signing validates hex DER certificate via validator and resolves non-SK AIA OCSP URLs', async function () {
+        assert.deepEqual(
+            cosSignature.resolveOcspTimemarkUrl('http://ocsp.eidpki.ee', 'https://ocsp.sk.ee'),
+            { primaryUrl: 'http://ocsp.eidpki.ee', fallbackUrl: null }
+        );
+        assert.deepEqual(
+            cosSignature.resolveOcspTimemarkUrl('http://aia.sk.ee/esteid2018', 'https://ocsp.sk.ee'),
+            { primaryUrl: 'https://ocsp.sk.ee', fallbackUrl: 'http://aia.sk.ee/esteid2018' }
+        );
+
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+
+        const topic = await Topic.create({
+            title: 'ID-Card Vote Sign Test ' + uuid.v4(),
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.public,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idcard-vote-sign-'));
+        const origSignInitIdCard = cosSignature.signInitIdCard;
+
+        try {
+            const createSignedHexDer = (prefix, issuerSubj, leafSubj) => {
+                const caKey = path.join(tmpDir, `${prefix}-ca.key`);
+                const caCert = path.join(tmpDir, `${prefix}-ca.crt`);
+                const leafKey = path.join(tmpDir, `${prefix}-leaf.key`);
+                const leafCsr = path.join(tmpDir, `${prefix}-leaf.csr`);
+                const leafCert = path.join(tmpDir, `${prefix}-leaf.crt`);
+
+                execFileSync('openssl', [
+                    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                    '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
+                    '-subj', issuerSubj
+                ], { stdio: 'ignore' });
+                execFileSync('openssl', [
+                    'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                    '-nodes', '-keyout', leafKey, '-out', leafCsr, '-utf8',
+                    '-subj', leafSubj
+                ], { stdio: 'ignore' });
+                execFileSync('openssl', [
+                    'x509', '-req', '-in', leafCsr, '-CA', caCert, '-CAkey', caKey,
+                    '-CAcreateserial', '-out', leafCert, '-days', '1'
+                ], { stdio: 'ignore' });
+
+                const base64 = fs.readFileSync(leafCert, 'utf8')
+                    .replace(/-----BEGIN CERTIFICATE-----/g, '')
+                    .replace(/-----END CERTIFICATE-----/g, '')
+                    .replace(/\s+/g, '');
+                return Buffer.from(base64, 'base64').toString('hex');
+            };
+
+            const validCertHex = createSignedHexDer(
+                'trusted',
+                '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=TEST of SK ID Solutions EID-Q 2024E',
+                '/C=EE/O=ESTEID/CN=TEST,USER,38001010001/SN=TEST/GN=USER/serialNumber=PNOEE-38001010001'
+            );
+            const untrustedCertHex = createSignedHexDer(
+                'untrusted',
+                '/C=EE/O=Evil CA/CN=Fake CA',
+                '/C=EE/O=ESTEID/CN=EVIL,USER,38001010002/SN=EVIL/GN=USER/serialNumber=PNOEE-38001010002'
+            );
+
+            const mockSignableHash = crypto.createHash('sha256').update('mock-signed-info').digest('hex');
+            cosSignature.signInitIdCard = async function () {
+                return {
+                    statusCode: 0,
+                    personalInfo: {
+                        firstName: 'USER',
+                        lastName: 'TEST',
+                        pid: '38001010001',
+                        country: 'EE'
+                    },
+                    hash: 'mockhash',
+                    signableHash: mockSignableHash,
+                    signatureId: uuid.v4()
+                };
+            };
+
+            const validRes = await ownerAgent
+                .post(`/api/users/self/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, value: 'Yes', optionId: voteOpt.id }],
+                    certificate: validCertHex
+                })
+                .expect(200);
+
+            assert.match(validRes.body.data.signedInfoDigest, /^[0-9a-f]{64}$/);
+            assert.equal(validRes.body.data.signedInfoDigest, mockSignableHash);
+            assert.equal(validRes.body.data.signedInfoHashType, 'SHA-256');
+            assert.isString(validRes.body.data.token);
+            assert.isAbove(validRes.body.data.token.length, 10);
+
+            const untrustedRes = await ownerAgent
+                .post(`/api/users/self/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, value: 'Yes', optionId: voteOpt.id }],
+                    certificate: untrustedCertHex
+                })
+                .expect(400);
+
+            assert.equal(untrustedRes.body.status.code, 40033);
+        } finally {
+            cosSignature.signInitIdCard = origSignInitIdCard;
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
