@@ -1737,8 +1737,272 @@ module.exports = function (app) {
             });
     };
 
+    const readTopicVote = async function (topicId, voteId, userId, topicContext) {
+        const voteInfo = await Vote.findOne({
+            where: { id: voteId },
+            include: [
+                {
+                    model: Topic,
+                    where: { id: topicId }
+                },
+                VoteOption,
+                {
+                    model: VoteDelegation,
+                    where: {
+                        voteId: voteId,
+                        byUserId: userId
+                    },
+                    attributes: ['id'],
+                    required: false,
+                    include: [
+                        {
+                            model: User
+                        }
+                    ]
+                }
+            ]
+        });
+
+        if (!voteInfo) {
+            return null;
+        }
+
+        const voteResults = await getVoteResults(voteId, userId);
+        let hasVoted = false;
+        if (voteResults && voteResults.length) {
+            voteInfo.dataValues.VoteOptions.forEach(function (option) {
+                const result = voteResults.find((o) => o.optionId === option.id);
+
+                if (result) {
+                    const voteCount = parseInt(result.voteCount, 10);
+                    if (voteCount) {
+                        option.dataValues.voteCount = voteCount;
+                    }
+                    if (result.selected) {
+                        option.dataValues.selected = result.selected;
+                        hasVoted = true;
+                    }
+                }
+            });
+
+            voteInfo.dataValues.votersCount = voteResults[0].votersCount;
+        }
+
+        if (hasVoted && voteInfo.authType === Vote.AUTH_TYPES.hard) {
+            voteInfo.dataValues.downloads = {
+                bdocVote: getBdocURL({
+                    userId: userId,
+                    topicId: topicId,
+                    voteId: voteId,
+                    type: 'user'
+                })
+            };
+        }
+
+        if (topicContext && topicContext.permissions.level === TopicMemberUser.LEVELS.admin && [Topic.STATUSES.followUp, Topic.STATUSES.closed].indexOf(topicContext.status) > -1) {
+            if (!voteInfo.dataValues.downloads) {
+                voteInfo.dataValues.downloads = {};
+            }
+            const voteFinalURLParams = {
+                userId: userId,
+                topicId: topicId,
+                voteId: voteId,
+                type: 'final'
+            };
+            if (voteInfo.authType === Vote.AUTH_TYPES.hard) {
+                voteInfo.dataValues.downloads.bdocFinal = getBdocURL(voteFinalURLParams);
+            } else {
+                voteInfo.dataValues.downloads.zipFinal = getZipURL(voteFinalURLParams);
+            }
+        }
+
+        return voteInfo;
+    };
+
+    const readPublicTopicVote = async function (topicId, voteId) {
+        const voteInfo = await Vote.findOne({
+            where: { id: voteId },
+            include: [
+                {
+                    model: Topic,
+                    where: { id: topicId }
+                },
+                VoteOption
+            ]
+        });
+
+        if (!voteInfo) {
+            return null;
+        }
+
+        const voteResults = await getVoteResults(voteId);
+        if (voteResults && voteResults.length) {
+            voteInfo.dataValues.VoteOptions.forEach((option) => {
+                const result = voteResults.find((o) => o.optionId === option.id);
+                if (result) {
+                    option.dataValues.voteCount = parseInt(result.voteCount, 10);
+                    if (result.selected) {
+                        option.dataValues.selected = result.selected;
+                    }
+                }
+            });
+            voteInfo.dataValues.votersCount = voteResults[0].votersCount;
+        }
+
+        return voteInfo;
+    };
+
+    const updateTopicVote = async function (topicId, voteId, body, userId, activityContext) {
+        let fields = ['endsAt', 'reminderTime'];
+
+        const topic = await Topic.findOne({
+            where: {
+                id: topicId
+            },
+            include: [
+                {
+                    model: Vote,
+                    where: {
+                        id: voteId
+                    }
+                }
+            ]
+        });
+
+        if (!topic || !topic.Votes || !topic.Votes.length) {
+            const err = new Error('Vote was not found for given topic');
+            err.status = 404;
+            throw err;
+        }
+        if (topic.status === Topic.STATUSES.draft) {
+            fields = fields.concat(['minChoices', 'maxChoices', 'description', 'type', 'authType', 'autoClose', 'delegationIsAllowed']);
+        }
+        const voteOptions = body.options;
+
+        if (Array.isArray(voteOptions) && voteOptions.length < 2) {
+            const err = new Error('At least 2 vote options are required');
+            err.code = 1;
+            err.validationError = true;
+            throw err;
+        }
+        const vote = topic.Votes[0];
+
+        await db.transaction(async function (t) {
+            fields.forEach(function (field) {
+                if (Object.keys(body).indexOf(field) > -1) {
+                    vote[field] = body[field];
+                }
+            });
+            await cosActivities.updateActivity(
+                vote,
+                topic,
+                {
+                    type: 'User',
+                    id: userId,
+                    ip: activityContext.ip
+                },
+                activityContext.method + ' ' + activityContext.path,
+                t
+            );
+
+            const createPromises = [];
+            if (voteOptions && voteOptions.length && topic.status === Topic.STATUSES.draft) {
+                try {
+                    await VoteOption.destroy({
+                        where: {
+                            voteId: vote.id
+                        },
+                        force: true,
+                        transaction: t
+                    });
+                } catch (e) {
+                    logger.error('Vote Option delete fail', e);
+                }
+                if (vote.authType === Vote.AUTH_TYPES.hard) {
+                    const voteOptionValues = voteOptions.map((o) => sanitizeFilename(o.value).toLowerCase());
+
+                    const uniqueValues = voteOptionValues.filter((value, index, array) => {
+                        return array.indexOf(value) === index;
+                    });
+                    if (uniqueValues.length !== voteOptions.length) {
+                        const err = new Error('Vote options are too similar');
+                        err.code = 2;
+                        err.validationError = true;
+                        throw err;
+                    }
+
+                    const reservedPrefix = VoteOption.RESERVED_PREFIX;
+                    for (const value of uniqueValues) {
+                        if (value.substr(0, 2) === reservedPrefix) {
+                            const err = new Error('Vote option not allowed due to usage of reserved prefix "' + reservedPrefix + '"');
+                            err.code = 4;
+                            err.validationError = true;
+                            throw err;
+                        }
+                    }
+                }
+
+                voteOptions.forEach((o) => {
+                    o.voteId = vote.id;
+                    const vopt = VoteOption.build(o);
+                    createPromises.push(vopt.validate());
+                });
+            }
+            if (createPromises.length) {
+                await Promise.all(createPromises);
+                const voteOptionsCreated = await VoteOption.bulkCreate(
+                    voteOptions,
+                    {
+                        fields: ['id', 'voteId', 'value'],
+                        returning: true,
+                        transaction: t
+                    }
+                );
+                await cosActivities.createActivity(
+                    voteOptionsCreated,
+                    null,
+                    {
+                        type: 'User',
+                        id: userId,
+                        ip: activityContext.ip
+                    },
+                    activityContext.method + ' ' + activityContext.path,
+                    t
+                );
+            }
+
+            await vote.save({
+                transaction: t
+            });
+        });
+
+        return Vote.findOne({
+            where: { id: voteId },
+            include: [
+                {
+                    model: Topic,
+                    where: { id: topicId }
+                },
+                VoteOption
+            ]
+        });
+    };
+
+    const getUserVoteContainer = async function (voteId, userId) {
+        return VoteUserContainer.findOne({
+            where: {
+                userId: userId,
+                voteId: voteId
+            }
+        });
+    };
+
     return {
         createTopicVote,
+        readTopicVote,
+        readPublicTopicVote,
+        updateTopicVote,
+        getUserVoteContainer,
         handleTopicVotePreconditions,
         handleTopicVoteHard,
         handleTopicVoteSoft,
