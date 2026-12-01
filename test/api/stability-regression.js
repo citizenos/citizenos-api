@@ -122,6 +122,16 @@ suite('Stability Regression (Group 2)', function () {
             assert.isTrue(Buffer.isBuffer(buffer));
             assert.isAbove(buffer.length, 0);
 
+            const docxValidImg = new CosHtmlToDocx(
+                '<html><body><p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" /></p></body></html>',
+                'Title',
+                'Intro',
+                tmpDir
+            );
+            const validImgBuffer = await docxValidImg.processHTML();
+            assert.isTrue(Buffer.isBuffer(validImgBuffer));
+            assert.isAbove(validImgBuffer.length, 0);
+
             const docxBlocked = new CosHtmlToDocx('<html><body><p><img src="http://127.0.0.1/blocked.png" /></p></body></html>', 'Title', 'Intro', tmpDir);
             let rejected = false;
             try {

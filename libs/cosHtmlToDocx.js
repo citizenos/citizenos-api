@@ -13,7 +13,7 @@ const fs = require('fs');
 const fsExtra = require('fs-extra');
 const https = require('https');
 const path = require('path');
-const sizeOf = require('image-size');
+const { imageSize } = require('image-size');
 const mime = require('mime-types');
 const config = require('config');
 const ssrf = require('./ssrf');
@@ -490,9 +490,13 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         }
     }
 
-    const scaleImage = (path) => {
+    const scaleImage = (imgPath, imgBuffer) => {
         try {
-            let dimensions = sizeOf(path);
+            const rawDimensions = imageSize(imgBuffer);
+            const dimensions = {
+                width: rawDimensions.width,
+                height: rawDimensions.height
+            };
             if (dimensions.width > 605) {
                 const scale = (605 / dimensions.width) * 100 / 100;
                 dimensions.width = Math.round(dimensions.width * scale);
@@ -501,7 +505,7 @@ function CosHtmlToDocx(html, title, intro, resPath) {
 
             return dimensions;
         } catch {
-            fs.unlink(path, () => {});
+            fs.unlink(imgPath, () => {});
             return null;
         }
 
@@ -517,14 +521,15 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         _handleListElementAttributes(item, attributes);
 
         if (_isElement(item, 'img')) {
-            const path = item.attribs?.src ? await getImageFile(item.attribs.src, resPath) : null;
-            if (path) {
-                const imagesize = scaleImage(path);
+            const imgPath = item.attribs?.src ? await getImageFile(item.attribs.src, resPath) : null;
+            if (imgPath) {
+                const imgBuffer = fs.readFileSync(imgPath);
+                const imagesize = scaleImage(imgPath, imgBuffer);
                 if (imagesize && imagesize.width && imagesize.height) {
                     const image = {
                         children: [
                             new ImageRun({
-                                data: fs.readFileSync(path),
+                                data: imgBuffer,
                                 transformation: {
                                     width: imagesize.width,
                                     height: imagesize.height,

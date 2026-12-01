@@ -1,6 +1,6 @@
 'use strict';
 
-var archiver = require('archiver');
+const archiver = require('archiver');
 
 /**
  * BDOC

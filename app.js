@@ -8,7 +8,6 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const cookieParser = require('cookie-parser');
-const bodyParser = require('body-parser');
 const cors = require('cors');
 const log4js = require('log4js');
 const models = require('./db/models');
@@ -28,7 +27,6 @@ const fastCsv = require('fast-csv');
 const Bdoc = require('./libs/bdoc');
 const cosHtmlToDocx = require('./libs/cosHtmlToDocx');
 const superagent = require('superagent');
-const striptags = require('striptags');
 const helmet = require('helmet');
 const SevenZip = require('node-7z');
 const swaggerUi = require('swagger-ui-express');
@@ -238,7 +236,6 @@ app.set('cosHtmlToDocx', cosHtmlToDocx);
 app.set('etherpadClient', etherpadClient);
 app.set('superagent', superagent);
 app.set('moment', moment);
-app.set('striptags', striptags);
 app.set('SevenZip', SevenZip);
 app.set('busboy', Busboy);
 app.set('stream_upload', StreamUpload);
@@ -319,10 +316,8 @@ require('./libs/passport/index')(app).init();
 
 // Configure middleware
 app.use(cookieParser());
-app.use(bodyParser.json());
-app.use(bodyParser.json({ type: 'application/json' }));
-app.use(bodyParser.json({ type: 'application/csp-report' }));
-app.use(bodyParser.urlencoded({ extended: false }));
+app.use(express.json({ type: ['application/json', 'application/csp-report'] }));
+app.use(express.urlencoded({ extended: false }));
 
 // CORS
 const corsOptions = JSON.parse(JSON.stringify(config.api.cors));
