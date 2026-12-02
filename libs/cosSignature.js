@@ -302,6 +302,55 @@ module.exports = function (app) {
 
     };
 
+    const _ensureVoteBaseFiles = async function (vote, voteOptions, transaction) {
+        const existingFiles = await VoteContainerFile.findAll({
+            where: {
+                voteId: vote.id,
+                hash: null
+            },
+            transaction
+        });
+
+        const topic = vote.Topics && vote.Topics[0];
+        if (!topic) {
+            return existingFiles;
+        }
+
+        const existingNames = new Set(existingFiles.map((file) => file.fileName));
+        let createdAny = false;
+
+        if (!existingNames.has(TOPIC_FILE.name)) {
+            await _createTopicFile(topic, vote, transaction);
+            createdAny = true;
+        }
+
+        if (!existingNames.has(METAINFO_FILE.name)) {
+            await _createMetainfoFile(topic, vote, transaction);
+            createdAny = true;
+        }
+
+        for (const voteOption of (voteOptions || [])) {
+            const optionFileName = _getVoteOptionFileName(voteOption);
+            if (!existingNames.has(optionFileName)) {
+                await _createVoteOptionFile(vote, voteOption, transaction);
+                existingNames.add(optionFileName);
+                createdAny = true;
+            }
+        }
+
+        if (!createdAny) {
+            return existingFiles;
+        }
+
+        return VoteContainerFile.findAll({
+            where: {
+                voteId: vote.id,
+                hash: null
+            },
+            transaction
+        });
+    };
+
     const _getUserContainer = async function (voteId, userId, voteOptions, hash) {
         const container = new Asic();
         const chosenVoteOptionFileNames = voteOptions.map(_getVoteOptionFileName);
@@ -312,7 +361,7 @@ module.exports = function (app) {
                     voteId: voteId,
                     hash: null
                 }
-            })
+            });
         voteContainerFiles.forEach(function (voteContainerFile) {
             const fileName = voteContainerFile.fileName;
             const mimeType = voteContainerFile.mimeType;
@@ -332,32 +381,19 @@ module.exports = function (app) {
             container.add(fileName, content, mimeType);
         });
 
-        // Try to find the vote file with specific hash
+        // Require the exact voter vote file matching the signed XAdES hash
         const voteFile = await VoteContainerFile.findOne({
             where: {
                 voteId: voteId,
                 hash
             }
         });
-        // Only add the file if it exists
-        if (voteFile) {
-            container.add(voteFile.fileName, voteFile.content, voteFile.mimeType);
-        } else {
-            logger.warn(`Vote file with hash ${hash} not found for vote ${voteId} - this is expected during initial request`);
-            // We'll look for the signature file by name instead
-            const signatureFile = await VoteContainerFile.findOne({
-                where: {
-                    voteId: voteId,
-                    fileName: SIGNATURE_FILE.name
-                }
-            });
-
-            if (signatureFile) {
-                container.add(signatureFile.fileName, signatureFile.content, signatureFile.mimeType);
-            }
+        if (!voteFile) {
+            throw new Error(`Vote file with hash ${hash} not found for vote ${voteId}`);
         }
+        container.add(voteFile.fileName, voteFile.content, voteFile.mimeType);
 
-        return new Promise(function (resolve) {
+        return new Promise(function (resolve, reject) {
             let finalData = '';
             const mufileStream = mu
                 .compileAndRender(USERINFO_FILE.template, { user: { id: userId } });
@@ -365,6 +401,8 @@ module.exports = function (app) {
                 .on('data', function (data) {
                     finalData += data.toString();
                 });
+            mufileStream
+                .on('error', reject);
             mufileStream
                 .on('end', function () {
                     container.add(USERINFO_FILE.name, finalData, 'text/html');
@@ -374,14 +412,14 @@ module.exports = function (app) {
         });
     };
 
-    const _createUserBdoc = async function (voteId, userId, voteOptions, signingTime, cert, certFormat, transaction) {
+    const _createUserBdoc = async function (voteId, userId, voteOptions, signingTime, cert, certFormat, transaction, preloaded = {}) {
         try {
             let containerFiles = [];
             const certificate = new Certificate(Buffer.from(cert, certFormat));
             const subject = certificate.subject.reduce(
                 (accumulator, currentValue) => {
                     const entry = Object.entries(currentValue);
-                    accumulator[entry[0][0]] = entry[0][1]
+                    accumulator[entry[0][0]] = entry[0][1];
                     return accumulator;
                 },
                 {},
@@ -389,16 +427,17 @@ module.exports = function (app) {
             const user = {
                 name: `${subject.givenName} ${subject.surname}`,
                 pid: (subject.serialNumber.indexOf('PNO') === 0) ? subject.serialNumber.substring(6, subject.serialNumber.length) : subject.serialNumber
-            }
+            };
             const chosenVoteOptionFileNames = voteOptions.map(_getVoteOptionFileName);
 
-            const voteContainerFiles = await VoteContainerFile
-                .findAll({
+            const voteContainerFiles = preloaded.baseContainerFiles
+                || await VoteContainerFile.findAll({
                     where: {
-                        voteId: voteId
+                        voteId: voteId,
+                        hash: null
                     },
                     transaction
-                })
+                });
 
             voteContainerFiles.forEach(function (voteContainerFile) {
                 const fileName = voteContainerFile.fileName;
@@ -421,13 +460,16 @@ module.exports = function (app) {
                     type: mimeType,
                     hash: Crypto.createHash('sha256').update(content).digest()
                 });
-            })
-            const vote = await Vote.findOne({
-                where: {
-                    id: voteId
-                },
-                include: [Topic]
             });
+            const vote = (preloaded.vote && preloaded.vote.Topics && preloaded.vote.Topics[0])
+                ? preloaded.vote
+                : await Vote.findOne({
+                    where: {
+                        id: voteId
+                    },
+                    include: [Topic],
+                    transaction
+                });
             const topic = vote.Topics[0];
 
             const getSignatureOptionValue = function (opt) {
@@ -451,7 +493,7 @@ module.exports = function (app) {
                 return value;
             };
 
-            const hash = await new Promise((resolve) => {
+            const hash = await new Promise((resolve, reject) => {
                 let finalData = '';
                 const templateStream = mu.compileAndRender(SIGNATURE_FILE.template, {
                     topic: topic,
@@ -466,33 +508,39 @@ module.exports = function (app) {
                         finalData += data.toString();
                     });
                 templateStream
+                    .on('error', reject);
+                templateStream
                     .on('end', async function () {
-                        const doc = new CosHtmlToDocx(finalData);
-                        const docxBuffer = await doc.processHTML();
-                        const hash = Crypto.createHash('sha256').update(docxBuffer).digest();
-                        containerFiles.push({
-                            path: SIGNATURE_FILE.name,
-                            type: SIGNATURE_FILE.mimeType,
-                            hash: hash
-                        });
-                        const hashString = hash.toString('base64');
-                        await VoteContainerFile.create(
-                            {
-                                voteId: vote.id,
-                                fileName: SIGNATURE_FILE.name,
-                                mimeType: SIGNATURE_FILE.mimeType,
-                                content: docxBuffer,
-                                hash: hashString
-                            },
-                            {
-                                transaction: transaction
-                            }
-                        );
-                        return resolve(hashString);
+                        try {
+                            const doc = new CosHtmlToDocx(finalData);
+                            const docxBuffer = await doc.processHTML();
+                            const hash = Crypto.createHash('sha256').update(docxBuffer).digest();
+                            containerFiles.push({
+                                path: SIGNATURE_FILE.name,
+                                type: SIGNATURE_FILE.mimeType,
+                                hash: hash
+                            });
+                            const hashString = hash.toString('base64');
+                            await VoteContainerFile.create(
+                                {
+                                    voteId: vote.id,
+                                    fileName: SIGNATURE_FILE.name,
+                                    mimeType: SIGNATURE_FILE.mimeType,
+                                    content: docxBuffer,
+                                    hash: hashString
+                                },
+                                {
+                                    transaction: transaction
+                                }
+                            );
+                            return resolve(hashString);
+                        } catch (err) {
+                            return reject(err);
+                        }
                     });
             });
 
-            const files = await new Promise(function (resolve) {
+            const files = await new Promise(function (resolve, reject) {
                 let finalData = '';
                 const mufileStream = mu
                     .compileAndRender(USERINFO_FILE.template, { user: { id: userId } });
@@ -501,6 +549,8 @@ module.exports = function (app) {
                     .on('data', function (data) {
                         finalData += data.toString();
                     });
+                mufileStream
+                    .on('error', reject);
                 mufileStream
                     .on('end', function () {
                         containerFiles.push({
@@ -513,9 +563,59 @@ module.exports = function (app) {
                     });
             });
 
-            return { xades: hades.new(certificate, files, { policy: "bdoc" }), hash };
+            return { xades: hades.new(certificate, files, { policy: 'bdoc' }), hash };
         } catch (e) {
-            logger.error(e)
+            logger.error(e);
+            throw e;
+        }
+    };
+
+    const _prepareSigningContainer = async function (voteId, userId, voteOptions, signingTime, certificate, certFormat, transaction, preloaded) {
+        const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, certFormat, transaction, preloaded);
+        const signableHash = xades.signableHash;
+        const signatureData = await Signature.create(
+            { data: xades.toString() },
+            { transaction }
+        );
+
+        return {
+            hash,
+            signableHash,
+            signatureId: signatureData.id
+        };
+    };
+
+    const _startSmartIdSigning = async function (pid, countryCode, signableHash) {
+        if (!smartId) throw new Error('Smart-ID service is not configured');
+
+        return smartId.signature(pid, countryCode, signableHash.toString('base64'));
+    };
+
+    const _startMobileIdSigning = async function (pid, phoneNumber, signableHash) {
+        if (!mobileId) throw new Error('Mobile-ID service is not configured');
+
+        return mobileId.signature(pid, phoneNumber, signableHash.toString('base64'));
+    };
+
+    const _cleanupPreparedSigning = async function (voteId, signatureId, hash) {
+        try {
+            if (signatureId) {
+                await Signature.destroy({
+                    where: { id: signatureId },
+                    force: true
+                });
+            }
+            if (voteId && hash) {
+                await VoteContainerFile.destroy({
+                    where: {
+                        voteId,
+                        hash
+                    },
+                    force: true
+                });
+            }
+        } catch (cleanupErr) {
+            logger.warn('Failed to clean up prepared signing artifacts', cleanupErr.message);
         }
     };
 
@@ -536,21 +636,15 @@ module.exports = function (app) {
      * @private
      */
     const _signInitIdCard = async function (voteId, userId, voteOptions, signingTime, certificate, transaction) {
-        const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, 'hex', transaction);
-        const signableData = xades.signableHash;
-
+        const { hash, signableHash, signatureId } = await _prepareSigningContainer(voteId, userId, voteOptions, signingTime, certificate, 'hex', transaction);
         const personalInfo = await require('mobiil-id-rest/dist/validator').getCertUserData(certificate, 'hex');
-
-        const xadesString = xades.toString();
-
-        const signatureData = await Signature.create({ data: xadesString });
 
         return {
             statusCode: 0,
             personalInfo,
             hash,
-            signableHash: signableData.toString('hex'),
-            signatureId: signatureData.id
+            signableHash: signableHash.toString('hex'),
+            signatureId
         };
     };
 
@@ -572,13 +666,10 @@ module.exports = function (app) {
      */
     const _signInitMobile = async function (voteId, userId, voteOptions, signingTime, pid, phoneNumber, certificate, transaction) {
         if (!mobileId) throw new Error('Mobile-ID service is not configured');
-        const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
-        const signableData = xades.signableHash;
-
+        const { hash, signableHash, signatureId } = await _prepareSigningContainer(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
         const personalInfo = await require('mobiil-id-rest/dist/validator').getCertUserData(certificate, 'base64');
-        const response = await mobileId.signature(pid, phoneNumber, signableData.toString('base64'));
-        const signatureData = await Signature.create({ data: xades.toString() });
-        response.signatureId = signatureData.id
+        const response = await _startMobileIdSigning(pid, phoneNumber, signableHash);
+        response.signatureId = signatureId;
         response.personalInfo = personalInfo;
         response.hash = hash;
 
@@ -586,15 +677,15 @@ module.exports = function (app) {
     };
 
     /**
-     * Initialize mobile signing
+     * Initialize Smart-ID signing
      *
-     * Creates the User BDOC container and initiates signing with mobile ID
+     * Creates the User BDOC container and initiates signing with Smart-ID
      *
      * @param {string} voteId Vote ID
      * @param {string} userId User ID
      * @param {Object[]} voteOptions Array of selected vote options
      * @param {string} pid Personal identification code
-     * @param {string} phoneNumber Phone number
+     * @param {string} countryCode Country code
      * @param {Object} transaction Sequelize Transaction
      *
      * @return {Promise<Object>} Sign init response
@@ -603,12 +694,10 @@ module.exports = function (app) {
      */
     const _signInitSmartId = async function (voteId, userId, voteOptions, signingTime, pid, countryCode, certificate, transaction) {
         if (!smartId) throw new Error('Smart-ID service is not configured');
-        const { xades, hash } = await _createUserBdoc(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
-        const signableData = xades.signableHash;
+        const { hash, signableHash, signatureId } = await _prepareSigningContainer(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
         const personalInfo = await require('smart-id-rest/dist/validator').getCertUserData(certificate);
-        const response = await smartId.signature(pid, countryCode, signableData.toString('base64'))
-        const signatureData = await Signature.create({ data: xades.toString() });
-        response.signatureId = signatureData.id
+        const response = await _startSmartIdSigning(pid, countryCode, signableHash);
+        response.signatureId = signatureId;
         response.personalInfo = personalInfo;
         response.hash = hash;
 
@@ -743,8 +832,11 @@ module.exports = function (app) {
         try {
             if (!smartId) throw new Error('Smart-ID service is not configured');
             const signResult = await smartId.statusSign(sessionId, timeoutMs);
-            if (signResult.signature) {
+            if (signResult && signResult.signature) {
                 return _handleSigningResult(voteId, userId, voteOptions, signatureId, signResult.signature.value, hash);
+            }
+            if (signResult && signResult.state === 'RUNNING') {
+                return { status: 'RUNNING' };
             }
 
             logger.error(signResult);
@@ -758,9 +850,12 @@ module.exports = function (app) {
     const _getMobileIdSignedDoc = async function (sessionId, signatureId, voteId, userId, voteOptions, hash, timeoutMs) {
         try {
             if (!mobileId) throw new Error('Mobile-ID service is not configured');
-            const signResult = await mobileId.statusSign(sessionId, timeoutMs)
-            if (signResult.signature) {
+            const signResult = await mobileId.statusSign(sessionId, timeoutMs);
+            if (signResult && signResult.signature) {
                 return _handleSigningResult(voteId, userId, voteOptions, signatureId, signResult.signature.value, hash);
+            }
+            if (signResult && signResult.state === 'RUNNING') {
+                return { status: 'RUNNING' };
             }
 
             logger.error(signResult);
@@ -1383,6 +1478,12 @@ module.exports = function (app) {
     };
 
     return {
+        ensureVoteBaseFiles: _ensureVoteBaseFiles,
+        prepareSigningContainer: _prepareSigningContainer,
+        getUserContainer: _getUserContainer,
+        startSmartIdSigning: _startSmartIdSigning,
+        startMobileIdSigning: _startMobileIdSigning,
+        cleanupPreparedSigning: _cleanupPreparedSigning,
         signInitIdCard: _signInitIdCard,
         signInitSmartId: _signInitSmartId,
         signInitMobile: _signInitMobile,
