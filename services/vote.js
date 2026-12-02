@@ -58,20 +58,20 @@ module.exports = function (app) {
         if (userConnection) {
             let personId = personalInfo.pid;
             let connectionUserId = userConnection.connectionUserId;
-            if (personalInfo.pid.indexOf('PNO') > -1) {
-                personId = personId.split('-')[1];
+            if (personId && personId.indexOf('PNO') > -1) {
+                personId = personId.replace(/^PNO[A-Z]{2}-/, '');
             }
             const country = (personalInfo.country || personalInfo.countryCode);
             const idPattern = `PNO${country}-${personId}`;
-            if (connectionUserId.indexOf('PNO') > -1) {
-                connectionUserId = connectionUserId.split('-')[1];
+            if (connectionUserId && connectionUserId.indexOf('PNO') > -1) {
+                connectionUserId = connectionUserId.replace(/^PNO[A-Z]{2}-/, '');
             }
             if (!userConnection.connectionData || (userConnection.connectionData.country || userConnection.connectionData.countryCode)) {
                 if (userConnection.connectionUserId !== idPattern) {
                     throw new Error('User account already connected to another PID.');
                 }
             }
-            const conCountry = (userConnection.connectionData.country || userConnection.connectionData.countryCode)
+            const conCountry = (userConnection.connectionData && (userConnection.connectionData.country || userConnection.connectionData.countryCode)) || country;
             const connectionUserPattern = `PNO${conCountry}-${connectionUserId}`;
             if (connectionUserPattern !== idPattern) {
                 throw new Error('User account already connected to another PID.');
@@ -97,30 +97,60 @@ module.exports = function (app) {
             if (!certificate && !(pid && (phoneNumber || countryCode))) {
                 return res.badRequest('Vote with hard authentication requires users certificate when signing with ID card OR phoneNumber+pid when signing with mID', 9);
             }
+
+            if (pid && countryCode) {
+                signingMethod = Vote.SIGNING_METHODS.smartId;
+                if (!smartId) {
+                    throw new Error('Smart-ID service is not configured');
+                }
+                if (userId) {
+                    await _checkAuthenticatedUser(userId, { pid, countryCode });
+                }
+            } else if (certificate) {
+                signingMethod = Vote.SIGNING_METHODS.idCard;
+            } else {
+                signingMethod = Vote.SIGNING_METHODS.mid;
+                if (!mobileId) {
+                    throw new Error('Mobile-ID service is not configured');
+                }
+            }
+
+            let baseContainerFiles = null;
+            if (signingMethod !== Vote.SIGNING_METHODS.idCard) {
+                // Ensure and commit all base vote container files (document.docx, __metainfo.html, option files) BEFORE any e-ID call
+                baseContainerFiles = await db.transaction(function (t) {
+                    return cosSignature.ensureVoteBaseFiles(vote, vote.VoteOptions, t);
+                });
+            }
+
             let certificateInfo;
             let smartIdcertificate;
             let mobileIdCertificate;
-            let signingTime = new Date();
+            const signingTime = new Date();
             let certFormat = 'base64';
-            if (pid && countryCode) {
-                signingMethod = Vote.SIGNING_METHODS.smartId;
+            if (signingMethod === Vote.SIGNING_METHODS.smartId) {
                 smartIdcertificate = await smartId.getUserCertificate(pid, countryCode);
+                if (typeof smartIdcertificate !== 'string' || !smartIdcertificate.trim()) {
+                    const endResult = smartIdcertificate?.result?.endResult || smartIdcertificate?.state;
+                    if (endResult === 'USER_REFUSED' || endResult === 'TIMEOUT') {
+                        return res.badRequest('User has cancelled the signing process', 10);
+                    }
+                    throw new Error('Smart-ID certificate retrieval failed');
+                }
                 certificateInfo = {
                     certificate: smartIdcertificate,
                     format: 'pem'
                 };
-            } else if (certificate) {
-                signingMethod = Vote.SIGNING_METHODS.idCard;
+            } else if (signingMethod === Vote.SIGNING_METHODS.idCard) {
                 const issuers = config.services?.signature?.certificates?.issuers || config.services?.mobileId?.issuers || config.services?.smartId?.issuers;
                 await require('mobiil-id-rest/dist/validator').validateCert(certificate, issuers, 'hex');
                 app.get('certTrust').verifyCertificateChain(certificate, 'hex');
                 certificateInfo = {
                     certificate: certificate,
                     format: 'der'
-                }
+                };
                 certFormat = 'hex';
             } else {
-                signingMethod = Vote.SIGNING_METHODS.mid;
                 mobileIdCertificate = await mobileId.getUserCertificate(pid, phoneNumber);
 
                 if (mobileIdCertificate.data && mobileIdCertificate.data.result === 'NOT_FOUND') {
@@ -131,19 +161,19 @@ module.exports = function (app) {
                     format: 'pem'
                 };
             }
+
             if (signingMethod === Vote.SIGNING_METHODS.smartId) {
                 personalInfo = await require('smart-id-rest/dist/validator').getCertUserData(certificateInfo.certificate);
-                if (personalInfo.pid.indexOf(pid) - 1) {
-                    personalInfo.pid = pid;
-                }
             } else {
                 personalInfo = await require('mobiil-id-rest/dist/validator').getCertUserData(certificateInfo.certificate, certFormat);
                 if (signingMethod === Vote.SIGNING_METHODS.mid) {
                     personalInfo.phoneNumber = phoneNumber;
                 }
             }
-            let signInitResponse, token, sessionDataEncrypted;
-            await db.transaction(async function (t) { // One big transaction, we don't want created User data to lay around in DB if the process failed.
+
+            let signInitResponse;
+            let prepared;
+            await db.transaction(async function (t) { // Commit all user, VoteContainerFile (hääl.docx), and Signature rows BEFORE triggering external signing
                 // Authenticated User
                 if (userId) {
                     await _checkAuthenticatedUser(userId, personalInfo, t);
@@ -152,87 +182,113 @@ module.exports = function (app) {
                     userId = user.id;
                 }
 
-                switch (signingMethod) {
-                    case Vote.SIGNING_METHODS.idCard:
-                        signInitResponse = await cosSignature.signInitIdCard(voteId, userId, vote.VoteOptions, signingTime, certificate, t);
-                        break;
-                    case Vote.SIGNING_METHODS.smartId:
-                        signInitResponse = await cosSignature.signInitSmartId(voteId, userId, vote.VoteOptions, signingTime, personalInfo.pid, countryCode, smartIdcertificate, t);
-                        break;
-                    case Vote.SIGNING_METHODS.mid:
-                        signInitResponse = await cosSignature.signInitMobile(voteId, userId, vote.VoteOptions, signingTime, personalInfo.pid, personalInfo.phoneNumber, mobileIdCertificate, t);
-                        break;
-                    default:
-                        throw new Error('Invalid signing method ' + signingMethod);
+                if (signingMethod === Vote.SIGNING_METHODS.idCard) {
+                    signInitResponse = await cosSignature.signInitIdCard(voteId, userId, vote.VoteOptions, signingTime, certificate, t);
+                } else {
+                    const certValue = signingMethod === Vote.SIGNING_METHODS.smartId ? smartIdcertificate : mobileIdCertificate;
+                    prepared = await cosSignature.prepareSigningContainer(
+                        voteId,
+                        userId,
+                        vote.VoteOptions,
+                        signingTime,
+                        certValue,
+                        'base64',
+                        t,
+                        { vote, baseContainerFiles }
+                    );
                 }
-                // Check that the personal ID is not related to another User account. We don't want Users signing Votes from different accounts.
-                t.afterCommit(() => {
-
-                    let sessionData = {
-                        voteOptions: vote.VoteOptions,
-                        signingTime: signingTime,
-                        signingMethod,
-                        userId: userId, // Required for un-authenticated signing.
-                        topicId: req.params.topicId,
-                        voteId: voteId // saves one run of "handleTopicVotePreconditions" in the /sign
-                    }
-
-                    if (signInitResponse.sessionId) {
-                        sessionData.sessionId = signInitResponse.sessionId;
-                        sessionData.hash = signInitResponse.hash;
-                        sessionData.personalInfo = signInitResponse.personalInfo;
-                        sessionData.signatureId = signInitResponse.signatureId;
-                    } else {
-                        switch (signInitResponse.statusCode) {
-                            case 0:
-                                // Common to MID and ID-card signing
-                                sessionData.personalInfo = personalInfo;
-                                sessionData.hash = signInitResponse.hash;
-                                sessionData.signableHash = signInitResponse.signableHash;
-                                sessionData.signatureId = signInitResponse.signatureId;
-                                break;
-                            case 101:
-                                return res.badRequest('Invalid input parameters.', 20);
-                            case 301:
-                                return res.badRequest('User is not a Mobile-ID client. Please double check phone number and/or id code.', 21);
-                            case 302:
-                                return res.badRequest('User certificates are revoked or suspended.', 22);
-                            case 303:
-                                return res.badRequest('User certificate is not activated.', 23);
-                            case 304:
-                                return res.badRequest('User certificate is suspended.', 24);
-                            case 305:
-                                return res.badRequest('User certificate is expired.', 25);
-                            default:
-                                logger.error('Unhandled DDS status code', signInitResponse.statusCode);
-                                return res.internalServerError();
-                        }
-                    }
-
-                    // Send JWT with state and expect it back in /sign /status - https://trello.com/c/ZDN2WomW/287-bug-id-card-signing-does-not-work-for-some-users
-                    // Wrapping sessionDataEncrypted in object, otherwise jwt.sign "expiresIn" will not work - https://github.com/auth0/node-jsonwebtoken/issues/166
-                    sessionDataEncrypted = { sessionDataEncrypted: cryptoLib.encrypt(config.session.secret, sessionData) };
-                    token = jwt.sign(sessionDataEncrypted, config.session.privateKey, {
-                        expiresIn: '5m',
-                        algorithm: config.session.algorithm
-                    });
-
-                    if (signingMethod === Vote.SIGNING_METHODS.idCard) {
-                        return res.ok({
-                            signedInfoDigest: signInitResponse.signableHash,
-                            signedInfoHashType: cryptoLib.getHashType(signInitResponse.signableHash),
-                            token: token
-                        }, 1);
-                    } else {
-                        setTimeout(() => {
-                            return res.ok({
-                                challengeID: signInitResponse.challengeID,
-                                token: token
-                            }, 1);
-                        }, 1000);
-                    }
-                });
             });
+
+            if (signingMethod === Vote.SIGNING_METHODS.smartId) {
+                try {
+                    signInitResponse = await cosSignature.startSmartIdSigning(pid, countryCode, prepared.signableHash);
+                } catch (err) {
+                    await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                    throw err;
+                }
+                signInitResponse.signatureId = prepared.signatureId;
+                signInitResponse.personalInfo = personalInfo;
+                signInitResponse.hash = prepared.hash;
+            } else if (signingMethod === Vote.SIGNING_METHODS.mid) {
+                try {
+                    signInitResponse = await cosSignature.startMobileIdSigning(pid, personalInfo.phoneNumber, prepared.signableHash);
+                } catch (err) {
+                    await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                    throw err;
+                }
+                signInitResponse.signatureId = prepared.signatureId;
+                signInitResponse.personalInfo = personalInfo;
+                signInitResponse.hash = prepared.hash;
+            }
+
+            const sessionData = {
+                voteOptions: vote.VoteOptions,
+                signingTime: signingTime,
+                signingMethod,
+                userId: userId, // Required for un-authenticated signing.
+                topicId: req.params.topicId,
+                voteId: voteId // saves one run of "handleTopicVotePreconditions" in the /sign
+            };
+
+            if (signInitResponse.sessionId) {
+                sessionData.sessionId = signInitResponse.sessionId;
+                sessionData.hash = signInitResponse.hash;
+                sessionData.personalInfo = signInitResponse.personalInfo;
+                sessionData.signatureId = signInitResponse.signatureId;
+            } else {
+                switch (signInitResponse.statusCode) {
+                    case 0:
+                        // Common to MID and ID-card signing
+                        sessionData.personalInfo = personalInfo;
+                        sessionData.hash = signInitResponse.hash;
+                        sessionData.signableHash = signInitResponse.signableHash;
+                        sessionData.signatureId = signInitResponse.signatureId;
+                        break;
+                    case 101:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('Invalid input parameters.', 20);
+                    case 301:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('User is not a Mobile-ID client. Please double check phone number and/or id code.', 21);
+                    case 302:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('User certificates are revoked or suspended.', 22);
+                    case 303:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('User certificate is not activated.', 23);
+                    case 304:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('User certificate is suspended.', 24);
+                    case 305:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        return res.badRequest('User certificate is expired.', 25);
+                    default:
+                        if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
+                        logger.error('Unhandled DDS status code', signInitResponse.statusCode);
+                        return res.internalServerError();
+                }
+            }
+
+            // Send JWT with state and expect it back in /sign /status - https://trello.com/c/ZDN2WomW/287-bug-id-card-signing-does-not-work-for-some-users
+            // Wrapping sessionDataEncrypted in object, otherwise jwt.sign "expiresIn" will not work - https://github.com/auth0/node-jsonwebtoken/issues/166
+            const sessionDataEncrypted = { sessionDataEncrypted: cryptoLib.encrypt(config.session.secret, sessionData) };
+            const token = jwt.sign(sessionDataEncrypted, config.session.privateKey, {
+                expiresIn: '5m',
+                algorithm: config.session.algorithm
+            });
+
+            if (signingMethod === Vote.SIGNING_METHODS.idCard) {
+                return res.ok({
+                    signedInfoDigest: signInitResponse.signableHash,
+                    signedInfoHashType: cryptoLib.getHashType(signInitResponse.signableHash),
+                    token: token
+                }, 1);
+            }
+
+            return res.ok({
+                challengeID: signInitResponse.challengeID,
+                token: token
+            }, 1);
         } catch (error) {
             switch (error.message) {
                 case 'Personal ID already connected to another user account.':
@@ -460,34 +516,35 @@ module.exports = function (app) {
         const userId = req.user ? req.user.userId : idSignFlowData.userId; // Auth has User in session, but un-authenticated in idSignFlowData
 
         try {
+            const voteOptions = idSignFlowData.voteOptions;
+            const optionIds = voteOptions.map(function (elem) {
+                return elem.optionId;
+            });
+
+            const voteOptionsResult = await VoteOption.findAll({
+                where: {
+                    id: optionIds,
+                    voteId: voteId
+                }
+            });
+            const signedDocument = await cosSignature.signUserBdoc(
+                idSignFlowData.voteId,
+                idSignFlowData.userId,
+                voteOptionsResult,
+                idSignFlowData.signatureId,
+                Buffer.from(signatureValue, 'hex').toString('base64'),
+                idSignFlowData.hash
+            );
+
+            let connectionUserId = idSignFlowData.personalInfo.pid;
+
+            if (connectionUserId.indexOf('PNO') === -1) {
+                const country = (idSignFlowData.personalInfo.country || idSignFlowData.personalInfo.countryCode);
+                connectionUserId = `PNO${country}-${connectionUserId}`;
+            }
+
             await db.transaction(async function (t) {
                 await handleHardVotingFinalization(req, userId, topicId, voteId, idSignFlowData, req.method + ' ' + req.path, t);
-                const voteOptions = idSignFlowData.voteOptions;
-                const optionIds = voteOptions.map(function (elem) {
-                    return elem.optionId
-                });
-
-                const voteOptionsResult = await VoteOption.findAll({
-                    where: {
-                        id: optionIds,
-                        voteId: voteId
-                    }
-                });
-                const signedDocument = await cosSignature.signUserBdoc(
-                    idSignFlowData.voteId,
-                    idSignFlowData.userId,
-                    voteOptionsResult,
-                    idSignFlowData.signatureId,
-                    Buffer.from(signatureValue, 'hex').toString('base64'),
-                    idSignFlowData.hash
-                );
-
-                let connectionUserId = idSignFlowData.personalInfo.pid;
-
-                if (connectionUserId.indexOf('PNO') === -1) {
-                    const country = (idSignFlowData.personalInfo.country || idSignFlowData.personalInfo.countryCode);
-                    connectionUserId = `PNO${country}-${connectionUserId}`;
-                }
 
                 await VoteUserContainer.destroy({
                     where: {
@@ -511,17 +568,15 @@ module.exports = function (app) {
                         transaction: t
                     }
                 );
+            });
 
-                t.afterCommit(() => {
-                    return res.ok({
-                        bdocUri: getBdocURL({
-                            userId: userId,
-                            topicId: topicId,
-                            voteId: voteId,
-                            type: 'user'
-                        })
-                    });
-                });
+            return res.ok({
+                bdocUri: getBdocURL({
+                    userId: userId,
+                    topicId: topicId,
+                    voteId: voteId,
+                    type: 'user'
+                })
             });
         } catch (e) {
             if (e.name === 'ValidationError') {
@@ -584,43 +639,14 @@ module.exports = function (app) {
 
         const userId = req.user ? req.user.userId : idSignFlowData.userId;
         try {
-            const getStatus = async () => {
-                let signedDocInfo;
-                try {
-                    if (idSignFlowData.signingMethod === Vote.SIGNING_METHODS.smartId) {
-                        signedDocInfo = await cosSignature.getSmartIdSignedDoc(idSignFlowData.sessionId, idSignFlowData.signatureId, idSignFlowData.voteId, idSignFlowData.userId, idSignFlowData.voteOptions, idSignFlowData.hash, timeoutMs);
-                    } else {
-                        signedDocInfo = await cosSignature.getMobileIdSignedDoc(idSignFlowData.sessionId, idSignFlowData.signatureId, idSignFlowData.voteId, idSignFlowData.userId, idSignFlowData.voteOptions, idSignFlowData.hash, timeoutMs);
-                    }
-
-                    return signedDocInfo;
-                } catch (err) {
-                    // Check if the error is due to missing signature file, which is expected initially
-                    if (err.message && err.message.includes('Vote file with hash')) {
-                        // This is expected during initial poll, not a real error
-                        return { status: 'RUNNING', message: 'Waiting for signature file to be created' };
-                    }
-
-                    let statusCode;
-                    if (err.result && err.result.endResult) {
-                        statusCode = err.result.endResult;
-                    } else if (err.result && !err.result.endResult) {
-                        statusCode = err.result;
-                    } else {
-                        statusCode = err.state;
-                    }
-                    if (statusCode === 'RUNNING') {
-                        return getStatus();
-                    }
-
-                    throw err;
-                }
+            let signedDocInfo;
+            if (idSignFlowData.signingMethod === Vote.SIGNING_METHODS.smartId) {
+                signedDocInfo = await cosSignature.getSmartIdSignedDoc(idSignFlowData.sessionId, idSignFlowData.signatureId, idSignFlowData.voteId, idSignFlowData.userId, idSignFlowData.voteOptions, idSignFlowData.hash, timeoutMs);
+            } else {
+                signedDocInfo = await cosSignature.getMobileIdSignedDoc(idSignFlowData.sessionId, idSignFlowData.signatureId, idSignFlowData.voteId, idSignFlowData.userId, idSignFlowData.voteOptions, idSignFlowData.hash, timeoutMs);
             }
 
-            const signedDocInfo = await getStatus();
-
-            // If we're still waiting for the signature file, return a "signing in progress" response
-            if (signedDocInfo.status === 'RUNNING') {
+            if (signedDocInfo && signedDocInfo.status === 'RUNNING') {
                 return res.ok('Signing in progress', 1);
             }
 
@@ -672,24 +698,26 @@ module.exports = function (app) {
                             }
                         );
                 }
-                t.afterCommit(async () => {
-                    const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);
-                    const resBody = {
-                        bdocUri: getBdocURL({
-                            userId: userId,
-                            topicId: topicId,
-                            voteId: voteId,
-                            type: 'user'
-                        })
-                    };
-                    if (isClosed) {
-                        return res.reload('Signing has been completed and vote is now closed', 2, resBody);
-                    }
-
-                    return res.ok('Signing has been completed', 2, resBody);
-                });
             });
+
+            const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);
+            const resBody = {
+                bdocUri: getBdocURL({
+                    userId: userId,
+                    topicId: topicId,
+                    voteId: voteId,
+                    type: 'user'
+                })
+            };
+            if (isClosed) {
+                return res.reload('Signing has been completed and vote is now closed', 2, resBody);
+            }
+
+            return res.ok('Signing has been completed', 2, resBody);
         } catch (err) {
+            if (err.name === 'ValidationError') {
+                return res.badRequest(err.message, 32);
+            }
             let statusCode;
             if (err.result && err.result.endResult) {
                 statusCode = err.result.endResult;

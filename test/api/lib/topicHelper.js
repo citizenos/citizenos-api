@@ -966,12 +966,24 @@ const _topicVoteStatus = async function (agent, userId, topicId, voteId, token, 
         .replace(':topicId', topicId)
         .replace(':voteId', voteId);
 
-    return agent
-        .get(path)
-        .set('Content-Type', 'application/json')
-        .query({ token: token })
-        .expect(expectedHttpCode)
-        .expect('Content-Type', /json/);
+    for (let attempt = 0; attempt < 20; attempt++) {
+        const res = await agent
+            .get(path)
+            .set('Content-Type', 'application/json')
+            .query({ token: token });
+
+        if (res.status === 200 && res.body?.status?.code === 20001) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+        }
+
+        if (res.status !== expectedHttpCode) {
+            throw new Error(`Expected HTTP ${expectedHttpCode}, got ${res.status}: ${JSON.stringify(res.body)}`);
+        }
+        return res;
+    }
+
+    throw new Error(`Timed out waiting for vote status to finish (expected HTTP ${expectedHttpCode})`);
 };
 
 const topicVoteStatus = async function (agent, userId, topicId, voteId, token) {
@@ -983,12 +995,24 @@ const _topicVoteStatusUnauth = async function (agent, topicId, voteId, token, ex
         .replace(':topicId', topicId)
         .replace(':voteId', voteId);
 
-    return agent
-        .get(path)
-        .set('Content-Type', 'application/json')
-        .query({ token: token })
-        .expect(expectedHttpCode)
-        .expect('Content-Type', /json/);
+    for (let attempt = 0; attempt < 20; attempt++) {
+        const res = await agent
+            .get(path)
+            .set('Content-Type', 'application/json')
+            .query({ token: token });
+
+        if (res.status === 200 && res.body?.status?.code === 20001) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+        }
+
+        if (res.status !== expectedHttpCode) {
+            throw new Error(`Expected HTTP ${expectedHttpCode}, got ${res.status}: ${JSON.stringify(res.body)}`);
+        }
+        return res;
+    }
+
+    throw new Error(`Timed out waiting for unauth vote status to finish (expected HTTP ${expectedHttpCode})`);
 };
 
 //TODO: Missing test to use it?

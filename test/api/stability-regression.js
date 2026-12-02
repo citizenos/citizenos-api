@@ -7,6 +7,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const uuid = require('uuid');
+const { execFileSync } = require('child_process');
+const Xades = require('undersign/xades');
 
 const app = require('../../app');
 const models = app.get('models');
@@ -29,6 +31,12 @@ const Ideation = models.Ideation;
 const TopicIdeation = models.TopicIdeation;
 const Discussion = models.Discussion;
 const TopicDiscussion = models.TopicDiscussion;
+const Vote = models.Vote;
+const VoteOption = models.VoteOption;
+const TopicVote = models.TopicVote;
+const VoteContainerFile = models.VoteContainerFile;
+const Signature = models.Signature;
+const Op = models.Sequelize.Op;
 
 suite('Stability Regression (Group 2 & Group 5)', function () {
     let originalSyncTopicWithPad;
@@ -495,5 +503,329 @@ suite('Stability Regression (Group 2 & Group 5)', function () {
         await memberAgent
             .delete(`/api/users/${member.id}/topics/${topic.id}/members/users/${member.id}`)
             .expect(200);
+    });
+
+    const createTestEidCertBase64 = function () {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sign-flow-cert-'));
+        try {
+            const caKey = path.join(tmpDir, 'ca.key');
+            const caCert = path.join(tmpDir, 'ca.crt');
+            const leafKey = path.join(tmpDir, 'leaf.key');
+            const leafCsr = path.join(tmpDir, 'leaf.csr');
+            const leafCert = path.join(tmpDir, 'leaf.crt');
+
+            execFileSync('openssl', [
+                'req', '-x509', '-newkey', 'rsa:2048',
+                '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
+                '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=SK ID Solutions EID-Q 2024E'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'req', '-new', '-newkey', 'rsa:2048',
+                '-nodes', '-keyout', leafKey, '-out', leafCsr, '-utf8',
+                '-subj', '/C=EE/SN=TEST/GN=USER/serialNumber=PNOEE-38001085718/CN=TEST,USER,38001085718'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'x509', '-req', '-in', leafCsr, '-CA', caCert, '-CAkey', caKey,
+                '-CAcreateserial', '-out', leafCert, '-days', '1'
+            ], { stdio: 'ignore' });
+
+            return fs.readFileSync(leafCert, 'utf8')
+                .replace(/-----BEGIN CERTIFICATE-----/g, '')
+                .replace(/-----END CERTIFICATE-----/g, '')
+                .replace(/\s+/g, '');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    };
+
+    test('SIGN-01: Smart-ID commits VoteContainerFile (hääl.docx) and Signature BEFORE smartId.signature runs and responds without delay', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const cosSignature = app.get('cosSignature');
+        const smartId = app.get('smartId');
+
+        const topic = await Topic.create({
+            title: 'Smart-ID Ordering Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const certBase64 = createTestEidCertBase64();
+        const origGetUserCert = smartId.getUserCertificate;
+        const origSignature = smartId.signature;
+        const events = [];
+
+        smartId.getUserCertificate = async function () {
+            events.push('getUserCertificate');
+            return certBase64;
+        };
+        smartId.signature = async function (_pid, _countryCode, sessionHashBase64) {
+            events.push('signature');
+            const voterFiles = await VoteContainerFile.findAll({
+                where: { voteId: vote.id, hash: { [Op.ne]: null } }
+            });
+            assert.equal(voterFiles.length, 1, 'hääl.docx must be committed BEFORE smartId.signature is called');
+            assert.equal(voterFiles[0].fileName, 'hääl.docx');
+
+            const allSignatures = await Signature.findAll({ order: [['createdAt', 'DESC']] });
+            const matchingSig = allSignatures.find((sig) => {
+                try {
+                    return Xades.parse(sig.data).signableHash.toString('base64') === sessionHashBase64;
+                } catch {
+                    return false;
+                }
+            });
+            assert.isOk(matchingSig, 'Matching XAdES Signature row must be committed BEFORE smartId.signature is called');
+
+            return {
+                sessionId: 'mock-smartid-session-' + uuid.v4(),
+                challengeID: '1234',
+                sessionHash: sessionHashBase64
+            };
+        };
+
+        try {
+            const startedAt = Date.now();
+            const res = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+            const elapsedMs = Date.now() - startedAt;
+
+            assert.equal(res.body.status.code, 20001);
+            assert.equal(res.body.data.challengeID, '1234');
+            assert.isString(res.body.data.token);
+            assert.deepEqual(events, ['getUserCertificate', 'signature']);
+            assert.isBelow(elapsedMs, 950, 'Response must not be delayed by artificial 1000ms setTimeout');
+        } finally {
+            smartId.getUserCertificate = origGetUserCert;
+            smartId.signature = origSignature;
+        }
+    });
+
+    test('SIGN-02: Mobile-ID commits documents BEFORE mobileId.signature and cleans up prepared rows on signing init failure', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const cosSignature = app.get('cosSignature');
+        const mobileId = app.get('mobileId');
+
+        const topic = await Topic.create({
+            title: 'Mobile-ID Ordering Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const certBase64 = createTestEidCertBase64();
+        const origGetUserCert = mobileId.getUserCertificate;
+        const origSignature = mobileId.signature;
+        const countBefore = await Signature.count();
+        let observedCommittedFiles = 0;
+
+        mobileId.getUserCertificate = async function () {
+            return certBase64;
+        };
+        mobileId.signature = async function (_pid, _phone, sessionHashBase64) {
+            const voterFiles = await VoteContainerFile.findAll({
+                where: { voteId: vote.id, hash: { [Op.ne]: null } }
+            });
+            observedCommittedFiles = voterFiles.length;
+            const matched = (await Signature.findAll()).some((sig) => {
+                try {
+                    return Xades.parse(sig.data).signableHash.toString('base64') === sessionHashBase64;
+                } catch {
+                    return false;
+                }
+            });
+            assert.isTrue(matched, 'Matching XAdES Signature must be committed BEFORE mobileId.signature is called');
+            throw new Error('Bad Request');
+        };
+
+        try {
+            await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    phoneNumber: '+37250000001'
+                })
+                .expect(400);
+
+            assert.equal(observedCommittedFiles, 1);
+            const remainingFiles = await VoteContainerFile.count({
+                where: { voteId: vote.id, hash: { [Op.ne]: null } }
+            });
+            assert.equal(remainingFiles, 0, 'Prepared hääl.docx must be cleaned up on mobileId.signature failure');
+            assert.equal(await Signature.count(), countBefore, 'Prepared Signature row must be cleaned up on failure');
+        } finally {
+            mobileId.getUserCertificate = origGetUserCert;
+            mobileId.signature = origSignature;
+        }
+    });
+
+    test('SIGN-03: GET /status returns HTTP 200 code 20001 immediately when Smart-ID returns state RUNNING', async function () {
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const cosSignature = app.get('cosSignature');
+        const smartId = app.get('smartId');
+
+        const topic = await Topic.create({
+            title: 'Smart-ID Status Running Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const certBase64 = createTestEidCertBase64();
+        const origGetUserCert = smartId.getUserCertificate;
+        const origSignature = smartId.signature;
+        const origStatusSign = smartId.statusSign;
+        let statusCalls = 0;
+
+        smartId.getUserCertificate = async function () {
+            return certBase64;
+        };
+        smartId.signature = async function (_pid, _cc, sessionHashBase64) {
+            return {
+                sessionId: 'mock-session-running-' + uuid.v4(),
+                challengeID: '4321',
+                sessionHash: sessionHashBase64
+            };
+        };
+        smartId.statusSign = async function () {
+            statusCalls += 1;
+            return { state: 'RUNNING' };
+        };
+
+        try {
+            const initRes = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+
+            const statusRes = await ownerAgent
+                .get(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}/status`)
+                .query({ token: initRes.body.data.token })
+                .expect(200);
+
+            assert.equal(statusRes.body.status.code, 20001);
+            assert.equal(statusRes.body.status.message, 'Signing in progress');
+            assert.equal(statusCalls, 1, 'GET /status must not loop recursively when status is RUNNING');
+        } finally {
+            smartId.getUserCertificate = origGetUserCert;
+            smartId.signature = origSignature;
+            smartId.statusSign = origStatusSign;
+        }
+    });
+
+    test('SIGN-04: signUserBdoc strictly requires exact hash match for hääl.docx and refuses wrong-voter fallback', async function () {
+        const cosSignature = app.get('cosSignature');
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+
+        const topic = await Topic.create({
+            title: 'Hash Lookup Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sign04-'));
+        try {
+            const caKey = path.join(tmpDir, 'ca.key');
+            const caCert = path.join(tmpDir, 'ca.crt');
+            const leafKey = path.join(tmpDir, 'leaf.key');
+            const leafCsr = path.join(tmpDir, 'leaf.csr');
+            const leafCert = path.join(tmpDir, 'leaf.crt');
+
+            execFileSync('openssl', [
+                'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
+                '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=SK ID Solutions EID-Q 2024E'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1',
+                '-nodes', '-keyout', leafKey, '-out', leafCsr, '-utf8',
+                '-subj', '/C=EE/SN=TEST/GN=USER/serialNumber=PNOEE-38001085718/CN=TEST,USER,38001085718'
+            ], { stdio: 'ignore' });
+            execFileSync('openssl', [
+                'x509', '-req', '-in', leafCsr, '-CA', caCert, '-CAkey', caKey,
+                '-CAcreateserial', '-out', leafCert, '-days', '1'
+            ], { stdio: 'ignore' });
+
+            const certBase64 = fs.readFileSync(leafCert, 'utf8')
+                .replace(/-----BEGIN CERTIFICATE-----/g, '')
+                .replace(/-----END CERTIFICATE-----/g, '')
+                .replace(/\s+/g, '');
+            const certHex = Buffer.from(certBase64, 'base64').toString('hex');
+
+            // Create another voter's hääl.docx row on the same voteId
+            await VoteContainerFile.create({
+                voteId: vote.id,
+                fileName: 'hääl.docx',
+                mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                content: Buffer.from('other-voter-docx'),
+                hash: 'other-voter-hash'
+            });
+
+            const prepared = await cosSignature.signInitIdCard(vote.id, owner.id, [voteOpt], new Date(), certHex);
+            assert.isString(prepared.hash);
+
+            // Corrupt/remove only this voter's hash row while leaving other-voter-hash in DB
+            await VoteContainerFile.destroy({ where: { voteId: vote.id, hash: prepared.hash }, force: true });
+
+            let missingRejected = false;
+            try {
+                await cosSignature.getUserContainer(vote.id, owner.id, [voteOpt], prepared.hash);
+            } catch (err) {
+                missingRejected = err.message.includes('Vote file with hash');
+            }
+            assert.isTrue(missingRejected, 'getUserContainer must fail instead of falling back to another voter hääl.docx');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });
