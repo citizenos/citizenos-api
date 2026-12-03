@@ -42,7 +42,7 @@ module.exports = function (app) {
     };
 
     const _checkAuthenticatedUser = async function (userId, personalInfo, transaction) {
-        const userConnection = await UserConnection.findOne({
+        const userConnections = await UserConnection.findAll({
             where: {
                 connectionId: {
                     [Op.in]: [
@@ -52,10 +52,11 @@ module.exports = function (app) {
                 },
                 userId: userId
             },
+            order: [['updatedAt', 'DESC']],
             transaction
         });
 
-        if (userConnection) {
+        for (const userConnection of userConnections) {
             let personId = personalInfo.pid;
             let connectionUserId = userConnection.connectionUserId;
             if (personId && personId.indexOf('PNO') > -1) {
@@ -77,10 +78,62 @@ module.exports = function (app) {
                 throw new Error('User account already connected to another PID.');
             }
         }
+
+        return userConnections;
+    };
+
+    const _extractCachedSmartIdDocumentNumber = function (userConnections, pid, countryCode) {
+        const normalizedPid = String(pid || '').replace(/^PNO[A-Z]{2}-/, '');
+        const normalizedCountry = String(countryCode || '').toUpperCase();
+        if (!normalizedPid || !normalizedCountry || !Array.isArray(userConnections) || !userConnections.length) {
+            return null;
+        }
+        const expectedPrefix = `PNO${normalizedCountry}-${normalizedPid}-`;
+        const ordered = [
+            ...userConnections.filter((uc) => uc.connectionId === UserConnection.CONNECTION_IDS.smartid),
+            ...userConnections.filter((uc) => uc.connectionId !== UserConnection.CONNECTION_IDS.smartid)
+        ];
+        for (const uc of ordered) {
+            const docNum = uc?.connectionData?.documentNumber;
+            if (typeof docNum === 'string' && docNum.startsWith(expectedPrefix)) {
+                return docNum;
+            }
+        }
+        return null;
+    };
+
+    const _findCachedSmartIdDocumentNumber = async function (userId, pid, countryCode, existingConnections) {
+        if (Array.isArray(existingConnections)) {
+            return _extractCachedSmartIdDocumentNumber(existingConnections, pid, countryCode);
+        }
+        if (!userId) {
+            const normalizedPid = String(pid || '').replace(/^PNO[A-Z]{2}-/, '');
+            const normalizedCountry = String(countryCode || '').toUpperCase();
+            if (!normalizedPid || !normalizedCountry) {
+                return null;
+            }
+            const conns = await UserConnection.findAll({
+                where: {
+                    connectionId: {
+                        [Op.in]: [
+                            UserConnection.CONNECTION_IDS.smartid,
+                            UserConnection.CONNECTION_IDS.esteid
+                        ]
+                    },
+                    connectionUserId: {
+                        [Op.in]: [`PNO${normalizedCountry}-${normalizedPid}`, normalizedPid]
+                    }
+                },
+                order: [['updatedAt', 'DESC']]
+            });
+            return _extractCachedSmartIdDocumentNumber(conns, normalizedPid, normalizedCountry);
+        }
+        return null;
     };
 
     const handleTopicVoteHard = async function (vote, req, res) {
         try {
+            const flowStartMs = Date.now();
             const voteId = vote.id;
             let userId = req.user ? req.user.userId : null;
 
@@ -93,6 +146,7 @@ module.exports = function (app) {
             const countryCode = req.body.countryCode;
             let personalInfo;
             let signingMethod;
+            let cachedDocumentNumber = null;
 
             if (!certificate && !(pid && (phoneNumber || countryCode))) {
                 return res.badRequest('Vote with hard authentication requires users certificate when signing with ID card OR phoneNumber+pid when signing with mID', 9);
@@ -103,9 +157,8 @@ module.exports = function (app) {
                 if (!smartId) {
                     throw new Error('Smart-ID service is not configured');
                 }
-                if (userId) {
-                    await _checkAuthenticatedUser(userId, { pid, countryCode });
-                }
+                const authUserConnections = userId ? await _checkAuthenticatedUser(userId, { pid, countryCode }) : null;
+                cachedDocumentNumber = await _findCachedSmartIdDocumentNumber(userId, pid, countryCode, authUserConnections);
             } else if (certificate) {
                 signingMethod = Vote.SIGNING_METHODS.idCard;
             } else {
@@ -115,23 +168,31 @@ module.exports = function (app) {
                 }
             }
 
+            let baseFilesMs = 0;
             let baseContainerFiles = null;
             if (signingMethod !== Vote.SIGNING_METHODS.idCard) {
+                const baseFilesStartMs = Date.now();
                 // Ensure and commit all base vote container files (document.docx, __metainfo.html, option files) BEFORE any e-ID call
                 baseContainerFiles = await db.transaction(function (t) {
                     return cosSignature.ensureVoteBaseFiles(vote, vote.VoteOptions, t);
                 });
+                baseFilesMs = Date.now() - baseFilesStartMs;
             }
 
+            const certStartMs = Date.now();
             let certificateInfo;
             let smartIdcertificate;
+            let smartIdCertResult = null;
+            let smartIdDocumentNumber = null;
             let mobileIdCertificate;
             const signingTime = new Date();
             let certFormat = 'base64';
             if (signingMethod === Vote.SIGNING_METHODS.smartId) {
-                smartIdcertificate = await smartId.getUserCertificate(pid, countryCode);
+                smartIdCertResult = await cosSignature.getSmartIdCertificate(pid, countryCode, cachedDocumentNumber);
+                smartIdcertificate = smartIdCertResult?.certificate;
+                smartIdDocumentNumber = smartIdCertResult?.documentNumber || null;
                 if (typeof smartIdcertificate !== 'string' || !smartIdcertificate.trim()) {
-                    const endResult = smartIdcertificate?.result?.endResult || smartIdcertificate?.state;
+                    const endResult = smartIdCertResult?.sessionData?.result?.endResult || smartIdCertResult?.sessionData?.state;
                     if (endResult === 'USER_REFUSED' || endResult === 'TIMEOUT') {
                         return res.badRequest('User has cancelled the signing process', 10);
                     }
@@ -161,9 +222,13 @@ module.exports = function (app) {
                     format: 'pem'
                 };
             }
+            const certMs = Date.now() - certStartMs;
 
             if (signingMethod === Vote.SIGNING_METHODS.smartId) {
                 personalInfo = await require('smart-id-rest/dist/validator').getCertUserData(certificateInfo.certificate);
+                if (smartIdDocumentNumber) {
+                    personalInfo.documentNumber = smartIdDocumentNumber;
+                }
             } else {
                 personalInfo = await require('mobiil-id-rest/dist/validator').getCertUserData(certificateInfo.certificate, certFormat);
                 if (signingMethod === Vote.SIGNING_METHODS.mid) {
@@ -171,6 +236,7 @@ module.exports = function (app) {
                 }
             }
 
+            const prepareStartMs = Date.now();
             let signInitResponse;
             let prepared;
             await db.transaction(async function (t) { // Commit all user, VoteContainerFile (hääl.docx), and Signature rows BEFORE triggering external signing
@@ -198,17 +264,30 @@ module.exports = function (app) {
                     );
                 }
             });
+            const prepareMs = Date.now() - prepareStartMs;
 
+            const signStartMsBeg = Date.now();
             if (signingMethod === Vote.SIGNING_METHODS.smartId) {
                 try {
-                    signInitResponse = await cosSignature.startSmartIdSigning(pid, countryCode, prepared.signableHash);
+                    signInitResponse = await cosSignature.startSmartIdSigning(pid, countryCode, prepared.signableHash, smartIdDocumentNumber);
                 } catch (err) {
                     await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
                     throw err;
                 }
+                const signStartMs = Date.now() - signStartMsBeg;
                 signInitResponse.signatureId = prepared.signatureId;
                 signInitResponse.personalInfo = personalInfo;
                 signInitResponse.hash = prepared.hash;
+                logger.info('Smart-ID vote signing initialized', {
+                    voteId,
+                    usedCachedDocumentNumber: Boolean(smartIdCertResult?.usedCachedDocumentNumber),
+                    usedDocumentEndpoint: Boolean(signInitResponse?.usedDocumentEndpoint),
+                    baseFilesMs,
+                    certMs,
+                    prepareMs,
+                    signStartMs,
+                    totalMs: Date.now() - flowStartMs
+                });
             } else if (signingMethod === Vote.SIGNING_METHODS.mid) {
                 try {
                     signInitResponse = await cosSignature.startMobileIdSigning(pid, personalInfo.phoneNumber, prepared.signableHash);
@@ -639,6 +718,7 @@ module.exports = function (app) {
 
         const userId = req.user ? req.user.userId : idSignFlowData.userId;
         try {
+            const statusStartMs = Date.now();
             let signedDocInfo;
             if (idSignFlowData.signingMethod === Vote.SIGNING_METHODS.smartId) {
                 signedDocInfo = await cosSignature.getSmartIdSignedDoc(idSignFlowData.sessionId, idSignFlowData.signatureId, idSignFlowData.voteId, idSignFlowData.userId, idSignFlowData.voteOptions, idSignFlowData.hash, timeoutMs);
@@ -650,6 +730,8 @@ module.exports = function (app) {
                 return res.ok('Signing in progress', 1);
             }
 
+            const signDocMs = Date.now() - statusStartMs;
+            const dbCommitStartMs = Date.now();
             await db.transaction(async function (t) {
                 await handleHardVotingFinalization(req, userId, topicId, voteId, idSignFlowData, req.method + ' ' + req.path, t);
                 let connectionUserId = idSignFlowData.personalInfo.pid;
@@ -698,6 +780,15 @@ module.exports = function (app) {
                             }
                         );
                 }
+            });
+            const dbCommitMs = Date.now() - dbCommitStartMs;
+
+            logger.info('Vote signing completed', {
+                voteId,
+                signingMethod: idSignFlowData.signingMethod,
+                signDocMs,
+                dbCommitMs,
+                totalMs: Date.now() - statusStartMs
             });
 
             const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);

@@ -440,6 +440,18 @@ module.exports = function (app) {
                 if (!user) {
                     throw new Error('User NOT found for connection ' + userConnectionInfo.id);
                 }
+                if (
+                    connectionId === UserConnection.CONNECTION_IDS.smartid &&
+                    personalInfo.documentNumber &&
+                    userConnectionInfo.connectionData?.documentNumber !== personalInfo.documentNumber
+                ) {
+                    userConnectionInfo.connectionData = Object.assign(
+                        {},
+                        userConnectionInfo.connectionData || {},
+                        { documentNumber: personalInfo.documentNumber }
+                    );
+                    await userConnectionInfo.save({ transaction: t });
+                }
 
                 response = [formatUserData(user), 2]; // Existing User found and logged in
             }
@@ -480,6 +492,9 @@ module.exports = function (app) {
                     let personalInfo = response.personalInfo || (response.result && response.result.documentNumber ? response.result : response.attributes);
                     if (response.attributes) {
                         personalInfo = Object.assign({}, personalInfo, response.attributes);
+                    }
+                    if (response.result && response.result.documentNumber) {
+                        personalInfo = Object.assign({}, personalInfo, { documentNumber: response.result.documentNumber });
                     }
                     if (!personalInfo.pid && personalInfo.documentNumber) {
                         personalInfo.pid = personalInfo.documentNumber;

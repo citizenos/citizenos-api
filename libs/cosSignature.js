@@ -22,6 +22,9 @@ module.exports = function (app) {
     const Xades = require('undersign/xades');
     const smartId = app.get('smartId');
     const mobileId = app.get('mobileId');
+    const { SmartIdError } = require('smart-id-rest/dist/errors');
+    const { getVerificationCode } = require('smart-id-rest/dist/utils');
+    const { prepareCert, validateCert } = require('smart-id-rest/dist/validator');
     const Crypto = require('crypto');
     const Certificate = require('undersign/lib/certificate');
     const Asic = require('undersign/lib/asic');
@@ -585,10 +588,169 @@ module.exports = function (app) {
         };
     };
 
-    const _startSmartIdSigning = async function (pid, countryCode, signableHash) {
+    const _isMethodOverridden = function (target, methodName) {
+        if (!target || typeof target[methodName] !== 'function') {
+            return true;
+        }
+        const proto = Object.getPrototypeOf(target);
+        if (proto && typeof proto[methodName] === 'function') {
+            return target[methodName] !== proto[methodName];
+        }
+        return true;
+    };
+
+    const _wrapSmartIdError = function (error) {
+        if (error && error.response && error.response.data) {
+            return new SmartIdError(
+                error.response.data.message || error.message,
+                error.response.data.code || error.response.status
+            );
+        }
+        return error;
+    };
+
+    const _pollSmartIdSession = async function (sessionId, { timeoutMs = 5000, maxWaitMs = 25000 } = {}) {
+        const deadline = Date.now() + maxWaitMs;
+        let sessionData;
+
+        while (Date.now() < deadline) {
+            sessionData = await smartId.getSessionStatus(sessionId, timeoutMs);
+            if (!sessionData || sessionData.state !== 'RUNNING') {
+                return sessionData;
+            }
+        }
+
+        return { state: 'RUNNING', result: { endResult: 'TIMEOUT' } };
+    };
+
+    const _requestSmartIdCertByPath = async function (path) {
+        try {
+            const response = await smartId.client.post(path, {
+                relyingPartyUUID: smartId.options.relyingPartyUUID,
+                relyingPartyName: smartId.options.relyingPartyName
+            });
+            const data = response.data;
+            if (data && data.sessionID) {
+                const sessionData = await _pollSmartIdSession(data.sessionID);
+                if (sessionData && sessionData.cert && sessionData.cert.value) {
+                    validateCert(prepareCert(sessionData.cert.value, 'base64'), smartId.options.issuers);
+                    return {
+                        certificate: sessionData.cert.value,
+                        documentNumber: sessionData.result?.documentNumber || null,
+                        sessionData
+                    };
+                }
+                return {
+                    certificate: null,
+                    documentNumber: sessionData?.result?.documentNumber || null,
+                    sessionData
+                };
+            }
+            throw new SmartIdError(data?.message || 'Certificate choice failed', data?.code);
+        } catch (error) {
+            throw _wrapSmartIdError(error);
+        }
+    };
+
+    const _getSmartIdCertificate = async function (pid, countryCode = 'EE', cachedDocumentNumber = null) {
         if (!smartId) throw new Error('Smart-ID service is not configured');
 
-        return smartId.signature(pid, countryCode, signableHash.toString('base64'));
+        // Preserve compatibility with tests that stub smartId.getUserCertificate directly
+        if (_isMethodOverridden(smartId, 'getUserCertificate') || !smartId.client || !smartId.options) {
+            const res = await smartId.getUserCertificate(pid, countryCode);
+            if (typeof res === 'string') {
+                return {
+                    certificate: res,
+                    documentNumber: null,
+                    usedCachedDocumentNumber: false
+                };
+            }
+            if (res && typeof res.certificate === 'string') {
+                return {
+                    certificate: res.certificate,
+                    documentNumber: res.documentNumber || null,
+                    usedCachedDocumentNumber: Boolean(res.usedCachedDocumentNumber)
+                };
+            }
+            return {
+                certificate: null,
+                documentNumber: res?.result?.documentNumber || null,
+                sessionData: res,
+                usedCachedDocumentNumber: false
+            };
+        }
+
+        if (typeof cachedDocumentNumber === 'string' && cachedDocumentNumber.trim()) {
+            try {
+                const certRes = await _requestSmartIdCertByPath(`/certificatechoice/document/${encodeURIComponent(cachedDocumentNumber)}`);
+                if (certRes.certificate) {
+                    return {
+                        ...certRes,
+                        documentNumber: certRes.documentNumber || cachedDocumentNumber,
+                        usedCachedDocumentNumber: true
+                    };
+                }
+                logger.warn('Smart-ID cached documentNumber certificate lookup failed, falling back to PNO certificatechoice', {
+                    countryCode,
+                    reason: certRes?.sessionData?.result?.endResult || certRes?.sessionData?.state
+                });
+            } catch (err) {
+                logger.warn('Smart-ID cached documentNumber certificate lookup failed, falling back to PNO certificatechoice', {
+                    countryCode,
+                    reason: err?.message
+                });
+            }
+        }
+
+        const pnoRes = await _requestSmartIdCertByPath(`/certificatechoice/pno/${encodeURIComponent(countryCode)}/${encodeURIComponent(pid)}`);
+        return {
+            ...pnoRes,
+            usedCachedDocumentNumber: false
+        };
+    };
+
+    const _startSmartIdSigning = async function (pid, countryCode, signableHash, documentNumber = null) {
+        if (!smartId) throw new Error('Smart-ID service is not configured');
+
+        const hashBase64 = Buffer.isBuffer(signableHash) ? signableHash.toString('base64') : String(signableHash);
+
+        if (documentNumber && smartId.client && smartId.options && !_isMethodOverridden(smartId, 'signature')) {
+            try {
+                const response = await smartId.client.post(`/signature/document/${encodeURIComponent(documentNumber)}`, {
+                    relyingPartyUUID: smartId.options.relyingPartyUUID,
+                    relyingPartyName: smartId.options.relyingPartyName,
+                    hash: hashBase64,
+                    hashType: 'SHA256'
+                });
+                const data = response.data;
+                if (data && data.sessionID) {
+                    const challengeID = await getVerificationCode(hashBase64, 'base64');
+                    return {
+                        sessionId: data.sessionID,
+                        challengeID,
+                        sessionHash: hashBase64,
+                        documentNumber,
+                        usedDocumentEndpoint: true
+                    };
+                }
+                throw new SmartIdError(data?.message || 'Signature request failed', data?.code);
+            } catch (error) {
+                const httpStatus = error?.response?.status;
+                if (httpStatus === 404 || httpStatus === 405 || httpStatus === 501) {
+                    logger.warn('Smart-ID /signature/document endpoint unsupported, falling back to /signature/pno', {
+                        status: httpStatus
+                    });
+                } else {
+                    throw _wrapSmartIdError(error);
+                }
+            }
+        }
+
+        const res = await smartId.signature(pid, countryCode, hashBase64);
+        return Object.assign({}, res, {
+            documentNumber: documentNumber || null,
+            usedDocumentEndpoint: false
+        });
     };
 
     const _startMobileIdSigning = async function (pid, phoneNumber, signableHash) {
@@ -692,11 +854,11 @@ module.exports = function (app) {
      *
      * @private
      */
-    const _signInitSmartId = async function (voteId, userId, voteOptions, signingTime, pid, countryCode, certificate, transaction) {
+    const _signInitSmartId = async function (voteId, userId, voteOptions, signingTime, pid, countryCode, certificate, transaction, documentNumber = null) {
         if (!smartId) throw new Error('Smart-ID service is not configured');
         const { hash, signableHash, signatureId } = await _prepareSigningContainer(voteId, userId, voteOptions, signingTime, certificate, 'base64', transaction);
         const personalInfo = await require('smart-id-rest/dist/validator').getCertUserData(certificate);
-        const response = await _startSmartIdSigning(pid, countryCode, signableHash);
+        const response = await _startSmartIdSigning(pid, countryCode, signableHash, documentNumber);
         response.signatureId = signatureId;
         response.personalInfo = personalInfo;
         response.hash = hash;
@@ -796,13 +958,15 @@ module.exports = function (app) {
                 throw err;
             }
             xades.setSignature(signatureBuffer);
-            xades.setTimestamp(await hades.timestamp(xades));
-            xades.setOcspResponse(await _getOcspResponse(xades));
+            const [timestamp, ocspResponse, container] = await Promise.all([
+                hades.timestamp(xades),
+                _getOcspResponse(xades),
+                _getUserContainer(voteId, userId, voteOptions, hash)
+            ]);
+            xades.setTimestamp(timestamp);
+            xades.setOcspResponse(ocspResponse);
 
-            // Attempt to get the user container - our updated function will handle missing files gracefully
-            const container = await _getUserContainer(voteId, userId, voteOptions, hash);
-
-            const signedDocData = await new Promise(function (resolve) {
+            const signedDocData = await new Promise(function (resolve, reject) {
                 const chunks = [];
                 container.addSignature(xades);
                 const streamData = container.toStream();
@@ -810,6 +974,8 @@ module.exports = function (app) {
                 streamData.on('data', function (data) {
                     chunks.push(data);
                 });
+
+                streamData.on('error', reject);
 
                 streamData.on('end', function () {
                     const buff = Buffer.concat(chunks);
@@ -1481,6 +1647,7 @@ module.exports = function (app) {
         ensureVoteBaseFiles: _ensureVoteBaseFiles,
         prepareSigningContainer: _prepareSigningContainer,
         getUserContainer: _getUserContainer,
+        getSmartIdCertificate: _getSmartIdCertificate,
         startSmartIdSigning: _startSmartIdSigning,
         startMobileIdSigning: _startMobileIdSigning,
         cleanupPreparedSigning: _cleanupPreparedSigning,

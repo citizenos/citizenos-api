@@ -27,6 +27,7 @@ const TopicJoin = models.TopicJoin;
 const Group = models.Group;
 const GroupMemberUser = models.GroupMemberUser;
 const User = models.User;
+const UserConnection = models.UserConnection;
 const Ideation = models.Ideation;
 const TopicIdeation = models.TopicIdeation;
 const Discussion = models.Discussion;
@@ -505,7 +506,7 @@ suite('Stability Regression (Group 2 & Group 5)', function () {
             .expect(200);
     });
 
-    const createTestEidCertBase64 = function () {
+    const createTestEidCertBase64 = function (issuerCn = 'SK ID Solutions EID-Q 2024E') {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sign-flow-cert-'));
         try {
             const caKey = path.join(tmpDir, 'ca.key');
@@ -517,7 +518,7 @@ suite('Stability Regression (Group 2 & Group 5)', function () {
             execFileSync('openssl', [
                 'req', '-x509', '-newkey', 'rsa:2048',
                 '-nodes', '-keyout', caKey, '-out', caCert, '-days', '1', '-utf8',
-                '-subj', '/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=SK ID Solutions EID-Q 2024E'
+                '-subj', `/C=EE/O=SK ID Solutions AS/organizationIdentifier=NTREE-10747013/CN=${issuerCn}`
             ], { stdio: 'ignore' });
             execFileSync('openssl', [
                 'req', '-new', '-newkey', 'rsa:2048',
@@ -826,6 +827,284 @@ suite('Stability Regression (Group 2 & Group 5)', function () {
             assert.isTrue(missingRejected, 'getUserContainer must fail instead of falling back to another voter hääl.docx');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('SIGN-05: Smart-ID uses /certificatechoice -> /signature/document/{documentNumber} and reuses cached documentNumber', async function () {
+        await UserConnection.destroy({
+            where: {
+                connectionId: [UserConnection.CONNECTION_IDS.smartid, UserConnection.CONNECTION_IDS.esteid],
+                connectionUserId: ['PNOEE-38001085718', '38001085718']
+            },
+            force: true
+        });
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const cosSignature = app.get('cosSignature');
+        const smartId = app.get('smartId');
+
+        const topic = await Topic.create({
+            title: 'Smart-ID DocumentNumber Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const certBase64 = createTestEidCertBase64('TEST of SK ID Solutions EID-Q 2024E');
+        const origPost = smartId.client.post.bind(smartId.client);
+        const origGetSessionStatus = smartId.getSessionStatus.bind(smartId);
+        const origStatusAuth = smartId.statusAuth.bind(smartId);
+
+        const docNumber = 'PNOEE-38001085718-MOCK-Q';
+        const postPaths = [];
+        let pollAttempts = 0;
+
+        smartId.client.post = async function (reqPath) {
+            postPaths.push(reqPath);
+            if (reqPath.startsWith('/authentication/pno/')) {
+                return { data: { sessionID: 'auth-sess-1' } };
+            }
+            if (reqPath === '/certificatechoice/pno/EE/38001085718') {
+                return { data: { sessionID: 'cert-pno-sess-1' } };
+            }
+            if (reqPath === `/certificatechoice/document/${encodeURIComponent(docNumber)}`) {
+                return { data: { sessionID: 'cert-doc-sess-1' } };
+            }
+            if (reqPath === `/signature/document/${encodeURIComponent(docNumber)}`) {
+                return { data: { sessionID: 'sig-doc-sess-1' } };
+            }
+            throw new Error(`Unexpected POST path: ${reqPath}`);
+        };
+        smartId.getSessionStatus = async function (sessionId) {
+            if (sessionId === 'cert-pno-sess-1') {
+                pollAttempts += 1;
+                if (pollAttempts === 1) {
+                    return { state: 'RUNNING' };
+                }
+                return {
+                    state: 'COMPLETE',
+                    result: { endResult: 'OK', documentNumber: docNumber },
+                    cert: { value: certBase64, certificateLevel: 'QUALIFIED' }
+                };
+            }
+            if (sessionId === 'cert-doc-sess-1') {
+                return {
+                    state: 'COMPLETE',
+                    result: { endResult: 'OK', documentNumber: docNumber },
+                    cert: { value: certBase64, certificateLevel: 'QUALIFIED' }
+                };
+            }
+            throw new Error(`Unexpected session status lookup: ${sessionId}`);
+        };
+        smartId.statusAuth = async function () {
+            return {
+                state: 'COMPLETE',
+                result: { endResult: 'OK', documentNumber: docNumber },
+                personalInfo: { firstName: 'USER', lastName: 'TEST', pid: '38001085718', country: 'EE' }
+            };
+        };
+
+        try {
+            // 1. First Smart-ID vote without cached documentNumber (and RUNNING polled once)
+            const res1 = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+
+            assert.equal(res1.body.status.code, 20001);
+            assert.match(res1.body.data.challengeID, /^\d{4}$/);
+            assert.equal(pollAttempts, 2, 'Should poll RUNNING session until COMPLETE');
+            assert.deepEqual(postPaths, [
+                '/certificatechoice/pno/EE/38001085718',
+                `/signature/document/${encodeURIComponent(docNumber)}`
+            ]);
+
+            // 2. Smart-ID auth stores documentNumber on UserConnection, then second vote uses cached documentNumber
+            postPaths.length = 0;
+            await UserConnection.create({
+                userId: owner.id,
+                connectionId: UserConnection.CONNECTION_IDS.smartid,
+                connectionUserId: 'PNOEE-38001085718',
+                connectionData: { pid: '38001085718', country: 'EE' }
+            });
+            const authAgent = request.agent(app);
+            const authInit = await authAgent
+                .post('/api/auth/smartid/init')
+                .send({ pid: '38001085718', countryCode: 'EE' })
+                .expect(200);
+            await authAgent
+                .get('/api/auth/smartid/status')
+                .query({ token: authInit.body.data.token })
+                .expect(200);
+
+            const savedConn = await UserConnection.findOne({
+                where: { userId: owner.id, connectionId: UserConnection.CONNECTION_IDS.smartid }
+            });
+            assert.equal(savedConn.connectionData.documentNumber, docNumber);
+
+            postPaths.length = 0;
+            const res2 = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+
+            assert.equal(res2.body.status.code, 20001);
+            assert.deepEqual(postPaths, [
+                `/certificatechoice/document/${encodeURIComponent(docNumber)}`,
+                `/signature/document/${encodeURIComponent(docNumber)}`
+            ]);
+        } finally {
+            smartId.client.post = origPost;
+            smartId.getSessionStatus = origGetSessionStatus;
+            smartId.statusAuth = origStatusAuth;
+            await UserConnection.destroy({
+                where: { userId: owner.id, connectionId: [UserConnection.CONNECTION_IDS.smartid, UserConnection.CONNECTION_IDS.esteid] },
+                force: true
+            });
+        }
+    });
+
+    test('SIGN-06: Smart-ID falls back cleanly on stale cached documentNumber and unsupported /signature/document', async function () {
+        await UserConnection.destroy({
+            where: {
+                connectionId: [UserConnection.CONNECTION_IDS.smartid, UserConnection.CONNECTION_IDS.esteid],
+                connectionUserId: ['PNOEE-38001085718', '38001085718']
+            },
+            force: true
+        });
+        const ownerAgent = request.agent(app);
+        const owner = await userLib.createUserAndLogin(ownerAgent);
+        const cosSignature = app.get('cosSignature');
+        const smartId = app.get('smartId');
+
+        const topic = await Topic.create({
+            title: 'Smart-ID Fallback Topic',
+            description: '<p>Vote description</p>',
+            creatorId: owner.id,
+            visibility: Topic.VISIBILITY.private,
+            status: Topic.STATUSES.voting,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await TopicJoin.create({ topicId: topic.id });
+        await TopicMemberUser.create({ topicId: topic.id, userId: owner.id, level: TopicMemberUser.LEVELS.admin });
+
+        const vote = await Vote.create({ authType: Vote.AUTH_TYPES.hard, type: Vote.TYPES.regular });
+        await TopicVote.create({ topicId: topic.id, voteId: vote.id });
+        const voteOpt = await VoteOption.create({ voteId: vote.id, value: 'Yes' });
+        await cosSignature.createVoteFiles(topic, vote, [voteOpt]);
+
+        const certBase64 = createTestEidCertBase64('TEST of SK ID Solutions EID-Q 2024E');
+        const origPost = smartId.client.post.bind(smartId.client);
+        const origGetSessionStatus = smartId.getSessionStatus.bind(smartId);
+
+        const staleDocNum = 'PNOEE-38001085718-OLD-Q';
+        const freshDocNum = 'PNOEE-38001085718-NEW-Q';
+        let postPaths = [];
+        let signatureDocumentReturns404 = false;
+
+        await UserConnection.create({
+            userId: owner.id,
+            connectionId: UserConnection.CONNECTION_IDS.smartid,
+            connectionUserId: 'PNOEE-38001085718',
+            connectionData: { pid: '38001085718', country: 'EE', documentNumber: staleDocNum }
+        });
+
+        smartId.client.post = async function (reqPath) {
+            postPaths.push(reqPath);
+            if (reqPath === `/certificatechoice/document/${encodeURIComponent(staleDocNum)}`) {
+                const err = new Error('Not Found');
+                err.response = { status: 404, data: { message: 'Not Found', code: 404 } };
+                throw err;
+            }
+            if (reqPath === '/certificatechoice/pno/EE/38001085718') {
+                return { data: { sessionID: 'cert-pno-fresh' } };
+            }
+            if (reqPath === `/signature/document/${encodeURIComponent(freshDocNum)}`) {
+                if (signatureDocumentReturns404) {
+                    const err = new Error('Not Found');
+                    err.response = { status: 404, data: { message: 'Not Found', code: 404 } };
+                    throw err;
+                }
+                return { data: { sessionID: 'sig-doc-fresh' } };
+            }
+            if (reqPath === '/signature/pno/EE/38001085718') {
+                return { data: { sessionID: 'sig-pno-fallback' } };
+            }
+            throw new Error(`Unexpected POST path: ${reqPath}`);
+        };
+        smartId.getSessionStatus = async function (sessionId) {
+            if (sessionId === 'cert-pno-fresh') {
+                return {
+                    state: 'COMPLETE',
+                    result: { endResult: 'OK', documentNumber: freshDocNum },
+                    cert: { value: certBase64, certificateLevel: 'QUALIFIED' }
+                };
+            }
+            throw new Error(`Unexpected session status lookup: ${sessionId}`);
+        };
+
+        try {
+            // 1. Stale documentNumber falls back to /certificatechoice/pno -> /signature/document/{freshDocNum}
+            const res1 = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+
+            assert.equal(res1.body.status.code, 20001);
+            assert.deepEqual(postPaths, [
+                `/certificatechoice/document/${encodeURIComponent(staleDocNum)}`,
+                '/certificatechoice/pno/EE/38001085718',
+                `/signature/document/${encodeURIComponent(freshDocNum)}`
+            ]);
+
+            // 2. Proxy without /signature/document returns 404 -> falls back to /signature/pno
+            postPaths = [];
+            signatureDocumentReturns404 = true;
+            const res2 = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topic.id}/votes/${vote.id}`)
+                .send({
+                    options: [{ id: voteOpt.id, optionId: voteOpt.id, value: 'Yes' }],
+                    pid: '38001085718',
+                    countryCode: 'EE'
+                })
+                .expect(200);
+
+            assert.equal(res2.body.status.code, 20001);
+            assert.match(res2.body.data.challengeID, /^\d{4}$/);
+            assert.deepEqual(postPaths, [
+                `/certificatechoice/document/${encodeURIComponent(staleDocNum)}`,
+                '/certificatechoice/pno/EE/38001085718',
+                `/signature/document/${encodeURIComponent(freshDocNum)}`,
+                '/signature/pno/EE/38001085718'
+            ]);
+        } finally {
+            smartId.client.post = origPost;
+            smartId.getSessionStatus = origGetSessionStatus;
+            await UserConnection.destroy({
+                where: { userId: owner.id, connectionId: [UserConnection.CONNECTION_IDS.smartid, UserConnection.CONNECTION_IDS.esteid] },
+                force: true
+            });
         }
     });
 });
