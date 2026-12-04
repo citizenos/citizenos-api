@@ -2,6 +2,23 @@ import js from "@eslint/js";
 import mochaPlugin from "eslint-plugin-mocha";
 import globals from "globals";
 
+// Domain boundaries (docs/DOMAIN_MODULARIZATION_PLAN.md): files in src/domains/<A>/ may require
+// another domain only through src/domains/<B>/public.js. Shared code lives in src/shared/.
+const DOMAINS = ["access", "identity", "group", "topic", "ideation", "discussion", "comments", "votes", "activity"];
+const domainBoundaryConfigs = DOMAINS.map((domain) => {
+    const others = DOMAINS.filter((d) => d !== domain).join("|");
+    const pattern = "^(\\.\\.\\/)+(" + others + ")\\/(?!public(\\.js)?$)";
+    return {
+        files: ["src/domains/" + domain + "/**/*.js"],
+        rules: {
+            "no-restricted-syntax": ["error", {
+                selector: "CallExpression[callee.name='require'][arguments.0.value=/" + pattern + "/]",
+                message: "Domain '" + domain + "' may only import other domains via their public.js (see docs/DOMAIN_MODULARIZATION_PLAN.md)."
+            }]
+        }
+    };
+});
+
 export default [
     {
         ignores: ["**/node_modules/", "dist/", "build/", "coverage/", "public/uploads/", "actions-runner/", "docs/"]
@@ -47,6 +64,7 @@ export default [
             "no-unused-vars": ["warn", { "vars": "local", "args": "none", "varsIgnorePattern": "^_" }]
         }
     },
+    ...domainBoundaryConfigs,
     {
         files: ["**/*.mjs"],
         languageOptions: {
