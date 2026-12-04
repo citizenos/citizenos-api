@@ -394,15 +394,32 @@ app.set('middleware.asyncMiddleware', require('../../libs/middleware/asyncMiddle
 // Bot header logger
 app.use(require('../../libs/middleware/botHeaderLogger'));
 
-// Load all services and register each on app by derived name (e.g. topic.js → topicService)
-const routesServices = path.join(APP_ROOT, 'services') + '/';
-fs.readdirSync(routesServices).forEach(function (file) {
-    if (!file.match(/\.js$/)) { // Exclude folders
-        return;
-    }
-    const serviceName = path.basename(file, '.js') + 'Service';
-    container.register(serviceName, require(routesServices + file)(app));
+// Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
+// Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
+const SERVICES = [
+    'activity',
+    'activityLog',
+    'auth',
+    'comments',
+    'discussion',
+    'group',
+    'ideation',
+    'permissions',
+    'search',
+    'topic',
+    'user',
+    'vote'
+];
+const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
+    .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')));
+if (unlistedServices.length) {
+    throw new Error('Services missing from SERVICES list in createApp.js: ' + unlistedServices.join(', '));
+}
+SERVICES.forEach(function (name) {
+    container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
+// Alias formerly set as a hidden side effect inside services/auth.js
+container.register('authHelpers', container.get('authService'));
 
 // Load all API routes
 const routesApi = path.join(APP_ROOT, 'routes/api') + '/';

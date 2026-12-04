@@ -565,7 +565,5 @@ module.exports = function (app) {
         getIdCardCertStatus
     };
 
-    app.set('authHelpers', authService);
-
     return authService;
 };
