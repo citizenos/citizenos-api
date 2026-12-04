@@ -305,8 +305,8 @@ citizenos-api/
 - [x] Luua `src/bootstrap/createApp.js` ja `src/bootstrap/container.js`; jätta `app.js` õhukeseks wrapperiks (`module.exports = createApp()`), säilitades olemasolevad `app.get(...)` võtmed üleminekuadapterina.
 - [x] Asendada `app.js` dünaamiline `fs.readdirSync('./services/')` eksplitsiitse teenuste laadimisjärjekorraga ja eemaldada `app.set('authHelpers', authService)` varjatud kõrvalmõju `services/auth.js`-st.
 - [x] Seadistada ESLint piirireegel (`eslint-plugin-boundaries` või `no-restricted-imports`), mis keelab `src/domains/<A>/*` failidel importida `src/domains/<B>/*` sisemust (lubatud ainult `public.js` ja `src/shared/*`).
-- [ ] Parandada `db/models/IdeaComment.js` vigane `references.model: 'Topics'` -> `'Ideas'`.
-- [ ] Lisada Sequelize migratsioon `VoteOption.ideaId` välisvõtme muutmiseks `ON DELETE CASCADE` -> `ON DELETE SET NULL`.
+- [x] Parandada `db/models/IdeaComment.js` vigane `references.model: 'Topics'` -> `'Ideas'`.
+- [x] Lisada Sequelize migratsioon `VoteOption.ideaId` välisvõtme muutmiseks `ON DELETE CASCADE` -> `ON DELETE SET NULL`.
 - **Verifitseerimine:** `npm run eslint`, `npm test`, `npm run dbmigrate`.
 
 ### Faas 1 — Läbivate sõlmpunktide lahtisidumine (`access`, `eid`, `mail`, `eventBus`)
