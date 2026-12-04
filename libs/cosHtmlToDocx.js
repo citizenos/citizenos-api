@@ -322,17 +322,35 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     }
     _addStyles(params);
 
+    const BLOCK_CONTAINER_TAGS = new Set(['div', 'section', 'article', 'main', 'blockquote', 'header', 'footer', 'figure', 'figcaption']);
+    const BLOCK_TAG_NAMES = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'section', 'article', 'main', 'table', 'pre', 'hr', 'ul', 'ol', 'li']);
+    const IGNORED_TAG_NAMES = new Set(['style', 'script', 'head', 'meta', 'title', 'link', 'noscript']);
+    const INLINE_TAG_NAMES = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'del', 'strike', 'sup', 'sub', 'span', 'a', 'br']);
+
     const _isElement = (element, name) => {
-        if (element.type === 'tag' && element.name) {
-            return element.name === name;
+        if (element && element.type === 'tag' && element.name) {
+            return element.name.toLowerCase() === name;
         }
 
         return false;
-    }
+    };
+
+    const _isIgnoredNode = (node) => {
+        if (!node) {
+            return true;
+        }
+        if (node.type === 'style' || node.type === 'script' || node.type === 'comment' || node.type === 'directive') {
+            return true;
+        }
+        if (node.type === 'tag' && node.name && IGNORED_TAG_NAMES.has(node.name.toLowerCase())) {
+            return true;
+        }
+        return false;
+    };
 
     const _isHeadingElement = (element) => {
-        if (element.name) {
-            return element.name.match(/h+[0-6]/gi);
+        if (element && element.type === 'tag' && element.name) {
+            return /^h[1-6]$/i.test(element.name);
         }
 
         return false;
@@ -341,11 +359,11 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     const _isAlignmentElement = (element) => {
         let isAlign = false;
         if (element.attribs && element.attribs.class) {
-            ['left', 'center', 'right'].forEach((align) => {
+            ['left', 'center', 'right', 'justify'].forEach((align) => {
                 if (element.attribs.class.indexOf(align) > -1) {
                     isAlign = true;
                 }
-            })
+            });
         }
         if (!isAlign && element.attribs && element.attribs.style) {
             isAlign = element.attribs.style.indexOf('text-align') > -1;
@@ -355,11 +373,12 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     };
 
     const _isColorElement = (element) => {
-        if (element.attribs && element.attribs.class) {
-            return /color:[a-z]*/gi.test(element.attribs.class);
-        }
-
-        return false;
+        const cls = element.attribs?.class;
+        const stl = element.attribs?.style;
+        return Boolean(
+            (cls && /(?:^|\s)color:\s*[a-zA-Z]+/i.test(cls))
+            || (stl && /(?:^|[;\s])color:\s*[a-zA-Z]+/i.test(stl))
+        );
     };
 
     const _isListElement = (element) => {
@@ -367,41 +386,45 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     };
 
     const _isTextElement = (element) => {
-        if (element.type === 'text') {
-            return true;
-        } else {
-            const textelem = ['s', 'u', 'sup', 'em', 'strong', 'span', 'a'].filter((v) => {
-                return _isElement(element, v) === true;
-            });
-
-            if (textelem.length || _isColorElement(element) || _isFontSizeElement(element))
-                return true;
-
+        if (!element) {
             return false;
         }
-    };
-
-    const _isParagraphElement = (element) => {
-        return !_isTextElement(element);
-    };
-
-    const _isIndentListElement = (element) => {
-        const item = findItemByClass(element, 'indent');
-
-        if (item) {
+        if (element.type === 'text') {
+            return true;
+        }
+        if (element.type === 'tag' && element.name && INLINE_TAG_NAMES.has(element.name.toLowerCase())) {
+            return true;
+        }
+        if (_isColorElement(element) || _isFontSizeElement(element)) {
             return true;
         }
 
         return false;
     };
 
+    const _isParagraphElement = (element) => {
+        return !_isIgnoredNode(element) && !_isTextElement(element);
+    };
+
+    const _isIndentListElement = (element) => {
+        const item = findItemByClass(element, 'indent');
+
+        return Boolean(item);
+    };
+
     const _isBulletListElement = (element) => {
-        return _isElement(element, 'ul') && element.attribs && element.attribs.class === 'bullet';
+        if (!_isElement(element, 'ul')) {
+            return false;
+        }
+        if (element.attribs?.class && element.attribs.class.split(/\s+/).includes('indent')) {
+            return false;
+        }
+        return !_isIndentListElement(element);
     };
 
     const _isFontSizeElement = (element) => {
         return Boolean(
-            (element.attribs?.class && element.attribs.class.match(/font-size/g))
+            (element.attribs?.class && element.attribs.class.match(/font-size/i))
             || (element.attribs?.style && element.attribs.style.match(/font-size/i))
         );
     };
@@ -412,7 +435,7 @@ function CosHtmlToDocx(html, title, intro, resPath) {
 
     const _handleHeadingAttributes = (element, attribs) => {
         if (_isHeadingElement(element)) {
-            attribs.heading = HeadingLevel['HEADING_' + element.name.replace('h', '')]
+            attribs.heading = HeadingLevel['HEADING_' + element.name.slice(1)];
         }
     };
 
@@ -420,13 +443,13 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         if (_isElement(element, 'code')) {
             attribs.style = 'code';
         }
-    }
+    };
 
     const _handleAlignAttributes = (element, attribs) => {
         if (_isAlignmentElement(element)) {
             const classMatch = element.attribs?.class?.match(/(?:text-align:)([a-zA-Z]*)/i);
             let alignment = classMatch ? classMatch[1] : null;
-            ['left', 'center', 'right'].forEach((align) => {
+            ['left', 'center', 'right', 'justify'].forEach((align) => {
                 if (element.attribs?.class && element.attribs.class.indexOf(align) > -1) {
                     alignment = align;
                 }
@@ -438,19 +461,24 @@ function CosHtmlToDocx(html, title, intro, resPath) {
                     alignment = styleMatch[1];
                 }
             }
-            if (typeof alignment === 'string' && AlignmentType[alignment.toUpperCase()]) {
-                attribs.alignment = AlignmentType[alignment.toUpperCase()];
+            if (typeof alignment === 'string') {
+                const upper = alignment.toUpperCase();
+                if (upper === 'JUSTIFY') {
+                    attribs.alignment = AlignmentType.JUSTIFIED;
+                } else if (AlignmentType[upper]) {
+                    attribs.alignment = AlignmentType[upper];
+                }
             }
         }
     };
 
     const _getElementFontSizeFromStyle = (element) => {
-        const sizeMatch = element.attribs?.class?.match(/(?:font-size:)([0-9]*)/i)
-            || element.attribs?.style?.match(/(?:font-size:\s*)([0-9]+)/i);
+        const sizeMatch = element.attribs?.class?.match(/(?:font-size:)([0-9]+(?:\.[0-9]+)?)/i)
+            || element.attribs?.style?.match(/(?:font-size:\s*)([0-9]+(?:\.[0-9]+)?)/i);
         if (sizeMatch && sizeMatch[1]) {
-            const pts = (Math.round(sizeMatch[1] * 0.75 * 2) / 2).toFixed(1); // pixels to pts
+            const pts = (Math.round(Number(sizeMatch[1]) * 0.75 * 2) / 2).toFixed(1); // pixels to pts
 
-            return pts * 2; // pts to half pts
+            return Number(pts) * 2; // pts to half pts
         }
     };
 
@@ -470,25 +498,25 @@ function CosHtmlToDocx(html, title, intro, resPath) {
     const _handleListElementAttributes = (element, attribs) => {
         let depth = null;
         if (_isBulletListElement(element)) {
-            depth = _getItemDepth(element, null, true);
+            depth = Math.min(Math.max(_getItemDepth(element, null, true) || 0, 0), 2);
             if (!attribs.bullet)
                 attribs.numbering = {
-                    reference: "bullet",
+                    reference: 'bullet',
                     level: depth
                 };
-        } else if (element.name && element.name === 'ol') {
-            depth = _getItemDepth(element, null, true);
+        } else if (element.name && element.name.toLowerCase() === 'ol') {
+            depth = Math.min(Math.max(_getItemDepth(element, null, true) || 0, 0), 2);
             if (!attribs.numbering)
                 attribs.numbering = {
-                    reference: "numberLi",
+                    reference: 'numberLi',
                     level: depth
                 };
         } else if (_isIndentListElement(element)) {
-            depth = _getItemDepth(element, null, true);
+            depth = _getItemDepth(element, null, true) || 0;
             if (!attribs.bullet)
                 attribs.indent = { level: depth };
         }
-    }
+    };
 
     const scaleImage = (imgPath, imgBuffer) => {
         try {
@@ -552,55 +580,80 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         return attributes;
     };
 
-    const _getTextWithFormat = async function (item, children, attributes) {
-        if (!attributes) {
-            attributes = {};
+    const _getTextWithFormat = async function (item, children, parentAttributes) {
+        if (_isIgnoredNode(item)) {
+            return parentAttributes;
+        }
+        const attributes = parentAttributes ? Object.assign({}, parentAttributes) : {};
+
+        if (_isElement(item, 'br')) {
+            children.push(new TextRun({ break: 1 }));
+            return attributes;
+        }
+        if (_isElement(item, 'img')) {
+            await _getParagraphStyle(item);
+            return attributes;
         }
 
         if (_isColorElement(item)) {
-            const colorName = item.attribs.class.split('color:')[1];
-            attributes.color = colors[colorName];
-        } else if (_isElement(item, 'strong')) {
-            attributes.bold = true;
-        } else if (_isElement(item, 'sup')) {
-            attributes.superScript = true;
-        } else if (_isElement(item, 'em')) {
-            attributes.italics = true;
-        } else if (_isElement(item, 'u')) {
-            attributes.underline = {};
-        } else if (_isElement(item, 's')) {
-            attributes.strike = {};
-        } else if (_isFontSizeElement(item)) {
-            attributes.size = _getElementFontSizeFromStyle(item);
-        } else if (_isFootNoteElement(item)) {
+            const colorMatch = item.attribs?.class?.match(/(?:^|\s)color:\s*([a-zA-Z]+)/i)
+                || item.attribs?.style?.match(/(?:^|[;\s])color:\s*([a-zA-Z]+)/i);
+            const mapped = colorMatch?.[1] ? colors[colorMatch[1].toLowerCase()] : null;
+            if (mapped) {
+                attributes.color = mapped;
+            }
+        }
+        if (_isFontSizeElement(item)) {
+            const fontSize = _getElementFontSizeFromStyle(item);
+            if (fontSize) {
+                attributes.size = fontSize;
+            }
+        }
+        if (_isFootNoteElement(item)) {
             attributes.size = 17;
-        } else if (_isElement(item, 'a')) {
-            attributes.link = item.attribs.href;
-            attributes.style = "Hyperlink";
+        }
+        if (_isElement(item, 'strong') || _isElement(item, 'b')) {
+            attributes.bold = true;
+        }
+        if (_isElement(item, 'em') || _isElement(item, 'i')) {
+            attributes.italics = true;
+        }
+        if (_isElement(item, 'u')) {
+            attributes.underline = {};
+        }
+        if (_isElement(item, 's') || _isElement(item, 'del') || _isElement(item, 'strike')) {
+            attributes.strike = {};
+        }
+        if (_isElement(item, 'sup')) {
+            attributes.superScript = true;
+        }
+        if (_isElement(item, 'sub')) {
+            attributes.subScript = true;
+        }
+        if (_isElement(item, 'a')) {
+            attributes.link = item.attribs?.href;
+            attributes.style = 'Hyperlink';
         }
 
         if (item.type === 'text') {
-            const textNode = attributes;
-            textNode.text = decode(item.data);
-
-            if (attributes.superScript && item.parent.name !== 'sup') {
-                delete attributes.superScript;
-            } else {
+            const decoded = decode(item.data);
+            if (decoded.length > 0) {
+                const textNode = Object.assign({}, attributes, { text: decoded });
+                delete textNode.link;
                 children.push(new TextRun(textNode));
             }
         }
         if (item.children) {
             const linkChildren = [];
-            for await (let gc of item.children) {
-                if (_isElement(item, 'a')) {
+            for await (const gc of item.children) {
+                if (_isElement(item, 'a') && attributes.link) {
                     await _getTextWithFormat(gc, linkChildren, attributes);
-                }
-                else if (!_isListElement(gc)) {
+                } else if (!_isListElement(gc)) {
                     await _getTextWithFormat(gc, children, attributes);
                 }
             }
 
-            if (_isElement(item, 'a')) {
+            if (_isElement(item, 'a') && attributes.link && linkChildren.length > 0) {
                 children.push(new ExternalHyperlink({
                     children: linkChildren,
                     link: attributes.link,
@@ -611,104 +664,182 @@ function CosHtmlToDocx(html, title, intro, resPath) {
         }
     };
 
-    const _childTagToFormat = async function (child, properties, isList) {
-
+    const _childTagToFormat = async function (child, properties) {
         await _getParagraphStyle(child, properties);
         if (child.children) {
             for await (const gchild of child.children) {
                 await _getParagraphStyle(gchild, properties);
-                await _getTextWithFormat(gchild, properties.children, null, isList);
+                await _getTextWithFormat(gchild, properties.children, null);
             }
         }
 
         return properties;
-
-    };
-
-    const _listItems = function (element, items) {
-        items = items || [];
-        if (element.children) {
-            for (const child of element.children) {
-                if (_isTextElement(child) && element.name === 'li') {
-                    items.push(element);
-
-                    return items;
-                } else if (_isHeadingElement(child) && element.name === 'li') {
-                    items.push(child);
-
-                    return items;
-                }
-
-                items = _listItems(child, items);
-            }
-        }
-
-        return items;
     };
 
     const _listElementHandler = async function (element) {
-        const liItems = _listItems(element);
-        if (!liItems) return;
-        for await (const li of liItems) {
+        if (!element || _isIgnoredNode(element)) {
+            return;
+        }
+        if (_isElement(element, 'li')) {
+            const liChildren = element.children || [];
+            const contentChildren = liChildren.filter((c) => !_isElement(c, 'ul') && !_isElement(c, 'ol'));
+            const nestedLists = liChildren.filter((c) => _isElement(c, 'ul') || _isElement(c, 'ol'));
+
             const children = [];
-            await _getTextWithFormat(li, children);
-            const paragrpahProperties = await _getParagraphStyle(li);
-            paragrpahProperties.children = children
-
-            finalParagraphs.push(new Paragraph(paragrpahProperties));
-
-            if (li.children) {
-                for await (const lic of li.children) {
-                    await _listElementHandler(lic);
+            const paragrpahProperties = await _getParagraphStyle(element) || {};
+            for await (const child of contentChildren) {
+                if (_isHeadingElement(child)) {
+                    await _getParagraphStyle(child, paragrpahProperties);
                 }
+                await _getTextWithFormat(child, children);
+            }
+            if (children.length > 0) {
+                paragrpahProperties.children = children;
+                finalParagraphs.push(new Paragraph(paragrpahProperties));
+            }
+            for await (const nested of nestedLists) {
+                await _listElementHandler(nested);
+            }
+            return;
+        }
+
+        if ((_isElement(element, 'ul') || _isElement(element, 'ol')) && element.children) {
+            for await (const child of element.children) {
+                await _listElementHandler(child);
             }
         }
     };
 
+    const _hasBlockChild = (element) => {
+        if (!element || !Array.isArray(element.children)) {
+            return false;
+        }
+        return element.children.some((child) => (
+            child.type === 'tag' && child.name && BLOCK_TAG_NAMES.has(child.name.toLowerCase())
+        ));
+    };
+
+    const _getContentNodes = (result) => {
+        const body = findItemByProperty(result, 'body');
+        if (body) {
+            return body.children || [];
+        }
+        const htmlNode = findItemByProperty(result, 'html');
+        if (htmlNode) {
+            return (htmlNode.children || []).filter((node) => !_isIgnoredNode(node));
+        }
+        return (Array.isArray(result) ? result : []).filter((node) => !_isIgnoredNode(node));
+    };
+
+    const _processTableRow = async (tr) => {
+        const rowChildren = [];
+        const cells = (tr.children || []).filter((c) => _isElement(c, 'td') || _isElement(c, 'th'));
+        for (let idx = 0; idx < cells.length; idx++) {
+            const cell = cells[idx];
+            if (idx > 0 && rowChildren.length > 0) {
+                rowChildren.push(new TextRun({ text: '  |  ' }));
+            }
+            await _getTextWithFormat(cell, rowChildren);
+        }
+        if (rowChildren.length > 0) {
+            finalParagraphs.push(new Paragraph({ children: rowChildren }));
+        }
+    };
+
+    const _processBlockNodes = async function (nodes) {
+        if (!Array.isArray(nodes) || !nodes.length) {
+            return;
+        }
+        let paragraphProperties = null;
+        let lastWasBr = false;
+
+        const flushParagraph = () => {
+            if (paragraphProperties && paragraphProperties.children.length > 0) {
+                finalParagraphs.push(new Paragraph(paragraphProperties));
+            }
+            paragraphProperties = null;
+        };
+
+        for await (const tag of nodes) {
+            if (_isIgnoredNode(tag)) {
+                continue;
+            }
+            const tagName = tag.type === 'tag' && tag.name ? tag.name.toLowerCase() : null;
+
+            if (tagName === 'br') {
+                if (paragraphProperties && paragraphProperties.children.length > 0) {
+                    flushParagraph();
+                    lastWasBr = true;
+                } else if (lastWasBr) {
+                    finalParagraphs.push(new Paragraph({}));
+                } else {
+                    lastWasBr = true;
+                }
+                continue;
+            }
+
+            if (tag.type === 'text' && !tag.data.trim() && !paragraphProperties) {
+                continue;
+            }
+
+            if (tagName && ['table', 'thead', 'tbody', 'tfoot'].includes(tagName)) {
+                flushParagraph();
+                lastWasBr = false;
+                await _processBlockNodes(tag.children || []);
+                continue;
+            }
+
+            if (tagName === 'tr') {
+                flushParagraph();
+                lastWasBr = false;
+                await _processTableRow(tag);
+                continue;
+            }
+
+            if (tagName && BLOCK_CONTAINER_TAGS.has(tagName) && _hasBlockChild(tag)) {
+                flushParagraph();
+                lastWasBr = false;
+                await _processBlockNodes(tag.children || []);
+                continue;
+            }
+
+            if (_isListElement(tag)) {
+                flushParagraph();
+                lastWasBr = false;
+                await _listElementHandler(tag);
+            } else if (_isParagraphElement(tag)) {
+                flushParagraph();
+                lastWasBr = false;
+                const properties = await _childTagToFormat(tag, {
+                    children: []
+                });
+                if (properties && properties.children.length > 0) {
+                    finalParagraphs.push(new Paragraph(properties));
+                }
+            } else if (_isTextElement(tag)) {
+                if (!paragraphProperties) {
+                    paragraphProperties = {
+                        children: []
+                    };
+                }
+                lastWasBr = false;
+                await _getTextWithFormat(tag, paragraphProperties.children);
+            }
+        }
+        flushParagraph();
+    };
 
     /**
      * Iterates through all paragraphs and texts to return final structure and formatting of the document
      *
-     * @param {array} paragraphs objects with formatting values
+     * @param {array} result parsed HTML tree
      *
      * @returns {Promise} Promise
      * @private
      */
     const _handleParserResult = async function (result) {
-        const body = findItemByProperty(result, 'body');
-        if (body && body.children) {
-            let paragraphProperties;
-            for await (const tag of body.children) {
-                if (_isListElement(tag)) {
-                    if (paragraphProperties) {
-                        finalParagraphs.push(new Paragraph(paragraphProperties));
-                        paragraphProperties = null;
-                    }
-
-                    await _listElementHandler(tag);
-                } else if (_isParagraphElement(tag)) {
-                    if (paragraphProperties) {
-                        finalParagraphs.push(new Paragraph(paragraphProperties));
-                        paragraphProperties = null;
-                    }
-                    const properties = await _childTagToFormat(tag, {
-                        children: []
-                    });
-                    if (properties)
-                        finalParagraphs.push(new Paragraph(properties))
-                } else if (_isTextElement(tag)) {
-                    if (!paragraphProperties) {
-                        paragraphProperties = {
-                            children: []
-                        }
-                    }
-                    await _getTextWithFormat(tag, paragraphProperties.children);
-                }
-            }
-            if (paragraphProperties)
-                finalParagraphs.push(new Paragraph(paragraphProperties));
-        }
-    }
+        await _processBlockNodes(_getContentNodes(result));
+    };
 
     /**
      * Return docx from input html
@@ -722,6 +853,12 @@ function CosHtmlToDocx(html, title, intro, resPath) {
 
     this.processHTML = async function (html) {
         const processHtml = this.html || html;
+        if (!processHtml || typeof processHtml !== 'string') {
+            params.sections = [{ children: finalParagraphs }];
+            const finalDoc = new Document(params);
+            const b64string = await Packer.toBase64String(finalDoc);
+            return Buffer.from(b64string, 'base64');
+        }
         return new Promise(function (resolve, reject) {
             const handler = new htmlparser.DefaultHandler(async function (err, result) {
                 if (err) {
@@ -742,7 +879,7 @@ function CosHtmlToDocx(html, title, intro, resPath) {
             });
             const parser = new htmlparser.Parser(handler);
             parser.parseComplete(processHtml);
-        })
+        });
 
     };
 }
