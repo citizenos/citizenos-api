@@ -6,6 +6,9 @@ module.exports = function (app) {
     const urlLib = app.get('urlLib');
     const cosEtherpad = app.get('cosEtherpad');
     const CosHtmlToDocx = app.get('cosHtmlToDocx');
+    const fsExtra = app.get('fsExtra');
+    const os = require('os');
+    const path = require('path');
     const stream = require('stream');
 
     const loginCheck = app.get('middleware.loginCheck');
@@ -208,28 +211,50 @@ module.exports = function (app) {
     });
 
     const _downloadTopicDocx = async (req, res, next, requirePublic = false) => {
+        const topicId = req.params.topicId;
+        const destinationDir = path.join(os.tmpdir(), `cos-docx-${topicId}-${Date.now()}`);
         try {
-            const topicId = req.params.topicId;
             const topic = await topicService.getById(topicId);
             if (!topic || (requirePublic && (topic.visibility !== Topic.VISIBILITY.public || topic.status === Topic.STATUSES.draft))) {
                 return res.notFound();
             }
 
-            const destinationDir = `/tmp/${topicId}`;
-            const filePath = `${destinationDir} / ${topicId}.docx`;
+            let descriptionHtml = topic.description;
+            if ([Topic.STATUSES.draft, Topic.STATUSES.inProgress, Topic.STATUSES.ideation].includes(topic.status)) {
+                try {
+                    const synced = await cosEtherpad.syncTopicWithPad(topicId);
+                    if (synced && cosEtherpad.hasVisibleHtmlContent(synced.description)) {
+                        descriptionHtml = synced.description;
+                    }
+                } catch (err) {
+                    logger.warn('Failed to sync topic with Etherpad before DOCX download', topicId, err.message);
+                }
+            } else if (!cosEtherpad.hasVisibleHtmlContent(descriptionHtml)) {
+                try {
+                    const padHtml = await cosEtherpad.readPadTopic(topicId);
+                    if (cosEtherpad.hasVisibleHtmlContent(padHtml)) {
+                        descriptionHtml = padHtml;
+                    }
+                } catch (err) {
+                    logger.warn('Failed to read Etherpad fallback before DOCX download', topicId, err.message);
+                }
+            }
 
-            const doc = new CosHtmlToDocx(topic.description, topic.title, topic.intro, filePath);
+            const filePath = path.join(destinationDir, `${topicId}.docx`);
+            const doc = new CosHtmlToDocx(descriptionHtml, topic.title, topic.intro, filePath);
 
             const docxBuffer = await doc.processHTML();
             const readStream = new stream.PassThrough();
             readStream.end(docxBuffer);
 
             res.set('Content-disposition', `attachment; filename=${topicId}.docx`);
-            res.set('Content-Type', 'text/plain');
+            res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 
             readStream.pipe(res);
         } catch (err) {
             return next(err);
+        } finally {
+            fsExtra.remove(destinationDir).catch(() => {});
         }
     };
 

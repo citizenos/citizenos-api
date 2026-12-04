@@ -17,6 +17,7 @@ module.exports = function (app) {
     const Bdoc = app.get('Bdoc');
     const SevenZip = app.get('SevenZip');
     const CosHtmlToDocx = app.get('cosHtmlToDocx');
+    const cosEtherpad = app.get('cosEtherpad');
     const certTrust = app.get('certTrust');
     const Hades = require('undersign');
     const Xades = require('undersign/xades');
@@ -185,12 +186,32 @@ module.exports = function (app) {
      * @private
      */
     const _createTopicFile = async function (topic, vote, transaction) {
+        let descriptionHtml = topic.description;
+        if (cosEtherpad && !cosEtherpad.hasVisibleHtmlContent(descriptionHtml) && topic.id) {
+            try {
+                const padHtml = await cosEtherpad.readPadTopic(topic.id);
+                if (cosEtherpad.hasVisibleHtmlContent(padHtml)) {
+                    descriptionHtml = padHtml;
+                    topic.description = padHtml;
+                    await Topic.update(
+                        { description: padHtml },
+                        {
+                            where: { id: topic.id },
+                            transaction: transaction
+                        }
+                    );
+                }
+            } catch (err) {
+                logger.warn('Failed to backfill empty topic description from Etherpad during document.docx creation', topic.id, err.message);
+            }
+        }
+
         const destinationDir = _getVoteFileSourceDir(topic.id, vote.id);
 
         await fsExtra
             .mkdirsAsync(destinationDir, FILE_CREATE_MODE);
         const filePath = destinationDir + '/' + TOPIC_FILE.name;
-        const doc = new CosHtmlToDocx(topic.description, topic.title, topic.intro, filePath);
+        const doc = new CosHtmlToDocx(descriptionHtml, topic.title, topic.intro, filePath);
 
         const docxBuffer = await doc.processHTML();
 
@@ -292,6 +313,15 @@ module.exports = function (app) {
         if (!topic || !vote || !voteOptions) {
             throw Error('Missing one or more required parameters!');
         }
+
+        await VoteContainerFile.destroy({
+            where: {
+                voteId: vote.id,
+                hash: null
+            },
+            force: true,
+            transaction: transaction
+        });
 
         // Topic (document file)
         await _createTopicFile(topic, vote, transaction);

@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const uuid = require('uuid');
 const { execFileSync } = require('child_process');
+const AdmZip = require('adm-zip');
 const Xades = require('undersign/xades');
 
 const app = require('../../app');
@@ -1105,6 +1106,285 @@ suite('Stability Regression (Group 2 & Group 5)', function () {
                 where: { userId: owner.id, connectionId: [UserConnection.CONNECTION_IDS.smartid, UserConnection.CONNECTION_IDS.esteid] },
                 force: true
             });
+        }
+    });
+
+    const extractDocxTextAndParagraphs = function (docxBuffer) {
+        const zip = new AdmZip(docxBuffer);
+        const xml = zip.readAsText('word/document.xml');
+        const paragraphs = [...xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)].map((pMatch) => {
+            const runs = [...pMatch[1].matchAll(/<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g)].map((rMatch) => ({
+                bold: /<w:b(?:\s|\/|>)/.test(rMatch[1]),
+                italics: /<w:i(?:\s|\/|>)/.test(rMatch[1]),
+                text: [...rMatch[1].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('')
+            }));
+            return {
+                text: runs.map((r) => r.text).join(''),
+                runs
+            };
+        });
+        const fullText = paragraphs.map((p) => p.text).join('\n');
+        return { xml, paragraphs, fullText };
+    };
+
+    test('DOCX-01: CosHtmlToDocx preserves Etherpad formatting, ignores styles, handles fragments and div-wrapped lists without style leaks', async function () {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'docx-ep-'));
+        try {
+            const epHtml = [
+                '<!DOCTYPE HTML><html><body>',
+                '<style>.author-a { color: red; }</style>',
+                '<h1>Alapealkiri</h1><br>',
+                'Tavaline <b>b-paks</b> ja <strong>strong-paks</strong> ning <i>i-kursiiv</i> ja <em>em-kursiiv</em>.<br>',
+                '<span class="color:red font-size:18">Punane suur</span><br>',
+                '<ul class="bullet"><li><b>Esimene</b> ja tavaline</li><li>Teine</li></ul>',
+                '<div><p>Div sisene lõik</p><ul><li>Div sisene list</li></ul></div>',
+                '</body></html>'
+            ].join('');
+
+            const doc1 = new CosHtmlToDocx(epHtml, 'Teema pealkiri', 'Sissejuhatus', tmpDir);
+            const buf1 = await doc1.processHTML();
+            const parsed1 = extractDocxTextAndParagraphs(buf1);
+
+            assert.include(parsed1.fullText, 'Teema pealkiri');
+            assert.include(parsed1.fullText, 'Sissejuhatus');
+            assert.include(parsed1.fullText, 'Alapealkiri');
+            assert.include(parsed1.fullText, 'Tavaline b-paks ja strong-paks ning i-kursiiv ja em-kursiiv.');
+            assert.include(parsed1.fullText, 'Punane suur');
+            assert.include(parsed1.fullText, 'Esimene ja tavaline');
+            assert.include(parsed1.fullText, 'Teine');
+            assert.include(parsed1.fullText, 'Div sisene lõik');
+            assert.include(parsed1.fullText, 'Div sisene list');
+            assert.notInclude(parsed1.fullText, '.author-a');
+
+            // Verify bold does NOT leak from <b>Esimene</b> onto sibling text " ja tavaline"
+            const listPara = parsed1.paragraphs.find((p) => p.text.includes('Esimene ja tavaline'));
+            assert.isOk(listPara);
+            const firstRun = listPara.runs.find((r) => r.text.includes('Esimene'));
+            const siblingRun = listPara.runs.find((r) => r.text.includes('ja tavaline'));
+            assert.isTrue(firstRun.bold);
+            assert.isFalse(siblingRun.bold);
+
+            // Verify bare HTML fragment without <body> still renders content
+            const doc2 = new CosHtmlToDocx('<p>Fragment ilma body tagita</p>', 'Pealkiri 2', 'Sissejuhatus 2', tmpDir);
+            const parsed2 = extractDocxTextAndParagraphs(await doc2.processHTML());
+            assert.include(parsed2.fullText, 'Pealkiri 2');
+            assert.include(parsed2.fullText, 'Sissejuhatus 2');
+            assert.include(parsed2.fullText, 'Fragment ilma body tagita');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('DOCX-02: Draft voting wizard syncs Etherpad content and regenerates VoteContainerFiles when published', async function () {
+        const etherpadClient = app.get('etherpadClient');
+        const suiteSyncMock = cosEtherpad.syncTopicWithPad;
+        const origGetHTMLAsync = etherpadClient.getHTMLAsync;
+        cosEtherpad.syncTopicWithPad = originalSyncTopicWithPad;
+
+        const epBodies = new Map();
+        etherpadClient.getHTMLAsync = async function ({ padID }) {
+            return { html: epBodies.get(padID) || '<!DOCTYPE HTML><html><body></body></html>' };
+        };
+
+        try {
+            const ownerAgent = request.agent(app);
+            const owner = await userLib.createUserAndLogin(ownerAgent);
+
+            // 1. Eager draft creation (empty body, just like FE vote-create wizard)
+            const createTopicRes = await ownerAgent
+                .post(`/api/users/${owner.id}/topics`)
+                .send({
+                    description: '<html><head></head><body></body></html>',
+                    status: Topic.STATUSES.draft,
+                    visibility: Topic.VISIBILITY.private
+                })
+                .expect(201);
+            const topicId = createTopicRes.body.data.id;
+
+            // 2. Eager vote creation on empty draft
+            const createVoteRes = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topicId}/votes`)
+                .send({
+                    description: 'Kas toetad ettepanekut?',
+                    type: Vote.TYPES.regular,
+                    authType: Vote.AUTH_TYPES.hard,
+                    options: [{ value: 'Yes' }, { value: 'No' }]
+                })
+                .expect(201);
+            const voteId = createVoteRes.body.data.id;
+
+            // 3. User writes content into Etherpad while editing draft
+            epBodies.set(
+                topicId,
+                '<!DOCTYPE HTML><html><body><h1>Oluline põhjendus</h1><br>Etherpadi põhitekst hääletuse dokumendis.<br></body></html>'
+            );
+
+            // 4. User fills title & intro and publishes to voting
+            await ownerAgent
+                .patch(`/api/users/${owner.id}/topics/${topicId}`)
+                .send({
+                    title: 'Avaldatud hääletuse pealkiri',
+                    intro: 'Lühike sissejuhatus',
+                    status: Topic.STATUSES.voting
+                })
+                .expect(204);
+
+            const dbTopic = await Topic.findByPk(topicId);
+            assert.include(dbTopic.description, 'Etherpadi põhitekst hääletuse dokumendis.');
+
+            const docFiles = await VoteContainerFile.findAll({
+                where: { voteId, fileName: 'document.docx', hash: null }
+            });
+            assert.equal(docFiles.length, 1, 'Publishing draft must refresh document.docx without leaving duplicates');
+
+            const parsedDocx = extractDocxTextAndParagraphs(docFiles[0].content);
+            assert.include(parsedDocx.fullText, 'Avaldatud hääletuse pealkiri');
+            assert.include(parsedDocx.fullText, 'Lühike sissejuhatus');
+            assert.include(parsedDocx.fullText, 'Oluline põhjendus');
+            assert.include(parsedDocx.fullText, 'Etherpadi põhitekst hääletuse dokumendis.');
+        } finally {
+            etherpadClient.getHTMLAsync = origGetHTMLAsync;
+            cosEtherpad.syncTopicWithPad = suiteSyncMock;
+        }
+    });
+
+    test('DOCX-03: Creating vote on inProgress topic persists Etherpad content and topic DOCX download includes latest pad content', async function () {
+        const etherpadClient = app.get('etherpadClient');
+        const suiteSyncMock = cosEtherpad.syncTopicWithPad;
+        const origGetHTMLAsync = etherpadClient.getHTMLAsync;
+        cosEtherpad.syncTopicWithPad = originalSyncTopicWithPad;
+
+        const epBodies = new Map();
+        etherpadClient.getHTMLAsync = async function ({ padID }) {
+            return { html: epBodies.get(padID) || '<!DOCTYPE HTML><html><body></body></html>' };
+        };
+
+        try {
+            const ownerAgent = request.agent(app);
+            const owner = await userLib.createUserAndLogin(ownerAgent);
+
+            const createTopicRes = await ownerAgent
+                .post(`/api/users/${owner.id}/topics`)
+                .send({
+                    title: 'Olemasoleva arutelu pealkiri',
+                    intro: 'Arutelu sissejuhatus',
+                    status: Topic.STATUSES.inProgress,
+                    visibility: Topic.VISIBILITY.private
+                })
+                .expect(201);
+            const topicId = createTopicRes.body.data.id;
+
+            // Update Etherpad HTML before vote is created
+            epBodies.set(
+                topicId,
+                '<!DOCTYPE HTML><html><body>Värskendatud Etherpadi sisu enne hääletust.<br></body></html>'
+            );
+
+            const createVoteRes = await ownerAgent
+                .post(`/api/users/${owner.id}/topics/${topicId}/votes`)
+                .send({
+                    description: 'Kas kinnitada?',
+                    type: Vote.TYPES.regular,
+                    authType: Vote.AUTH_TYPES.hard,
+                    options: [{ value: 'Yes' }, { value: 'No' }]
+                })
+                .expect(201);
+            const voteId = createVoteRes.body.data.id;
+
+            const dbTopic = await Topic.findByPk(topicId);
+            assert.equal(dbTopic.status, Topic.STATUSES.voting);
+            assert.include(dbTopic.description, 'Värskendatud Etherpadi sisu enne hääletust.');
+
+            const docFile = await VoteContainerFile.findOne({
+                where: { voteId, fileName: 'document.docx', hash: null }
+            });
+            assert.isOk(docFile);
+            const voteDocx = extractDocxTextAndParagraphs(docFile.content);
+            assert.include(voteDocx.fullText, 'Värskendatud Etherpadi sisu enne hääletust.');
+
+            // Also test topic /download endpoint when DB description was cleared (self-heals from Etherpad)
+            await Topic.update({ description: '<html><body></body></html>' }, { where: { id: topicId } });
+            epBodies.set(
+                topicId,
+                '<!DOCTYPE HTML><html><body>Allalaaditava DOCX värske Etherpadi sisu.<br></body></html>'
+            );
+
+            const downloadRes = await ownerAgent
+                .get(`/api/users/${owner.id}/topics/${topicId}/download`)
+                .buffer(true)
+                .parse((res, cb) => {
+                    const chunks = [];
+                    res.on('data', (chunk) => chunks.push(chunk));
+                    res.on('end', () => cb(null, Buffer.concat(chunks)));
+                })
+                .expect(200);
+
+            assert.equal(
+                downloadRes.headers['content-type'],
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            );
+            const downloadedDocx = extractDocxTextAndParagraphs(downloadRes.body);
+            assert.include(downloadedDocx.fullText, 'Olemasoleva arutelu pealkiri');
+            assert.include(downloadedDocx.fullText, 'Arutelu sissejuhatus');
+            assert.include(downloadedDocx.fullText, 'Allalaaditava DOCX värske Etherpadi sisu.');
+        } finally {
+            etherpadClient.getHTMLAsync = origGetHTMLAsync;
+            cosEtherpad.syncTopicWithPad = suiteSyncMock;
+        }
+    });
+
+    test('DOCX-04: Etherpad pad update webhook fetches HEAD HTML instead of stale baseRev', async function () {
+        const config = app.get('config');
+        const etherpadClient = app.get('etherpadClient');
+        const suiteSyncMock = cosEtherpad.syncTopicWithPad;
+        const origGetHTMLAsync = etherpadClient.getHTMLAsync;
+        cosEtherpad.syncTopicWithPad = originalSyncTopicWithPad;
+
+        const observedParams = [];
+        etherpadClient.getHTMLAsync = async function (params) {
+            observedParams.push(params);
+            if (params.rev !== undefined) {
+                return { html: '<!DOCTYPE HTML><html><body></body></html>' };
+            }
+            return { html: '<!DOCTYPE HTML><html><body>Uus webhooki HEAD sisu<br></body></html>' };
+        };
+
+        try {
+            const ownerAgent = request.agent(app);
+            const owner = await userLib.createUserAndLogin(ownerAgent);
+            const topic = await Topic.create({
+                title: 'Webhook Head Sync Topic',
+                status: Topic.STATUSES.draft,
+                description: '<!DOCTYPE HTML><html><body></body></html>',
+                visibility: Topic.VISIBILITY.private,
+                creatorId: owner.id,
+                padUrl: 'https://dev.p.citizenos.com/p/test-head-sync'
+            });
+
+            await request(app)
+                .post('/api/internal/notifications/pads/update')
+                .set('X-API-KEY', config.api.key)
+                .send({
+                    pads: {
+                        [topic.id]: [
+                            {
+                                userId: owner.id,
+                                rev: 0,
+                                ip: '127.0.0.1'
+                            }
+                        ]
+                    }
+                })
+                .expect(200);
+
+            assert.isAbove(observedParams.length, 0);
+            assert.isUndefined(observedParams[0].rev, 'Webhook sync must not pass baseRev to getHTMLAsync');
+
+            const updated = await Topic.findByPk(topic.id);
+            assert.include(updated.description, 'Uus webhooki HEAD sisu');
+        } finally {
+            etherpadClient.getHTMLAsync = origGetHTMLAsync;
+            cosEtherpad.syncTopicWithPad = suiteSyncMock;
         }
     });
 });

@@ -1564,6 +1564,15 @@ module.exports = function (app) {
             throw err;
         }
 
+        try {
+            const syncedTopic = await cosEtherpad.syncTopicWithPad(topic.id);
+            if (syncedTopic && cosEtherpad.hasVisibleHtmlContent(syncedTopic.description)) {
+                topic.description = syncedTopic.description;
+            }
+        } catch (err) {
+            logger.warn('Failed to sync topic with Etherpad before vote creation, falling back to DB topic', topic.id, err.message);
+        }
+
         await db.transaction(async function (t) {
             let voteOptionsCreated;
 
@@ -1657,16 +1666,7 @@ module.exports = function (app) {
                 vote.dataValues.VoteOptions.push(option.dataValues);
             });
 
-            let rtopic = resTopic;
-            try {
-                const syncedTopic = await cosEtherpad.syncTopicWithPad(resTopic.id, null, null, null, null, t);
-                if (syncedTopic) {
-                    rtopic = syncedTopic;
-                }
-            } catch (err) {
-                logger.warn('Failed to sync topic with Etherpad on vote creation, falling back to DB topic', resTopic.id, err.message);
-            }
-            await cosSignature.createVoteFiles(rtopic, vote, voteOptionsCreated, t);
+            await cosSignature.createVoteFiles(resTopic, vote, voteOptionsCreated, t);
         });
 
         return vote;
@@ -2017,6 +2017,17 @@ module.exports = function (app) {
         }
         const vote = topic.Votes[0];
 
+        if (topic.status === Topic.STATUSES.draft) {
+            try {
+                const syncedTopic = await cosEtherpad.syncTopicWithPad(topic.id);
+                if (syncedTopic && cosEtherpad.hasVisibleHtmlContent(syncedTopic.description)) {
+                    topic.description = syncedTopic.description;
+                }
+            } catch (err) {
+                logger.warn('Failed to sync topic with Etherpad before vote update, falling back to DB topic', topic.id, err.message);
+            }
+        }
+
         await db.transaction(async function (t) {
             fields.forEach(function (field) {
                 if (Object.keys(body).indexOf(field) > -1) {
@@ -2078,9 +2089,10 @@ module.exports = function (app) {
                     createPromises.push(vopt.validate());
                 });
             }
+            let voteOptionsCreated = null;
             if (createPromises.length) {
                 await Promise.all(createPromises);
-                const voteOptionsCreated = await VoteOption.bulkCreate(
+                voteOptionsCreated = await VoteOption.bulkCreate(
                     voteOptions,
                     {
                         fields: ['id', 'voteId', 'value'],
@@ -2104,6 +2116,16 @@ module.exports = function (app) {
             await vote.save({
                 transaction: t
             });
+
+            if (topic.status === Topic.STATUSES.draft && vote.authType === Vote.AUTH_TYPES.hard) {
+                const finalVoteOptions = voteOptionsCreated || await VoteOption.findAll({
+                    where: { voteId: vote.id },
+                    transaction: t
+                });
+                if (finalVoteOptions.length > 0) {
+                    await cosSignature.createVoteFiles(topic, vote, finalVoteOptions, t);
+                }
+            }
         });
 
         return Vote.findOne({

@@ -229,15 +229,34 @@ module.exports = function (app) {
                     isBackToVoting = true;
                 }
 
+                const previousStatus = topic.status;
+                const editableStatuses = [Topic.STATUSES.draft, Topic.STATUSES.inProgress, Topic.STATUSES.ideation];
+                const isTransitioningToVoting = data.status === Topic.STATUSES.voting && editableStatuses.includes(previousStatus);
+                const isPublishingFromEditable = Boolean(
+                    data.status &&
+                    data.status !== previousStatus &&
+                    editableStatuses.includes(previousStatus) &&
+                    [Topic.STATUSES.inProgress, Topic.STATUSES.ideation, Topic.STATUSES.voting].includes(data.status)
+                );
+
                 // Handle Etherpad
                 if (data.description) {
-                     if ([Topic.STATUSES.inProgress, Topic.STATUSES.draft, Topic.STATUSES.ideation].includes(topic.status)) {
+                    if (editableStatuses.includes(topic.status)) {
                         await cosEtherpad.updateTopic(topicId, data.description);
-                     } else {
+                    } else {
                         const err = new Error('Cannot update content in current status');
                         err.status = 400;
                         throw err;
-                     }
+                    }
+                } else if (isPublishingFromEditable) {
+                    try {
+                        const syncedTopic = await cosEtherpad.syncTopicWithPad(topicId, null, null, null, null, t, { force: true });
+                        if (syncedTopic && cosEtherpad.hasVisibleHtmlContent(syncedTopic.description)) {
+                            topic.description = syncedTopic.description;
+                        }
+                    } catch (err) {
+                        logger.warn('Failed to sync topic with Etherpad during status transition', topicId, err.message);
+                    }
                 }
 
                 // Handle image deletion if requested
@@ -251,6 +270,23 @@ module.exports = function (app) {
 
                 Object.assign(topic, data);
                 await topic.save({ transaction: t });
+
+                if (isTransitioningToVoting && topic.Votes && topic.Votes.length > 0) {
+                    const vote = topic.Votes[0];
+                    const existingVoterContainers = await models.VoteUserContainer.count({
+                        where: { voteId: vote.id },
+                        transaction: t
+                    });
+                    if (existingVoterContainers === 0 && vote.authType === Vote.AUTH_TYPES.hard) {
+                        const voteOptions = await models.VoteOption.findAll({
+                            where: { voteId: vote.id },
+                            transaction: t
+                        });
+                        if (voteOptions.length > 0) {
+                            await cosSignature.createVoteFiles(topic, vote, voteOptions, t);
+                        }
+                    }
+                }
 
                 if (isBackToVoting) {
                     const vote = topic.Votes[0];

@@ -37,7 +37,7 @@ module.exports = function (app) {
                             id: pdata.userId,
                             ip: pdata.ip,
                         },
-                        pdata.rev,
+                        null, // Always fetch HEAD HTML from Etherpad; webhook payload passes baseRev (pre-edit revision)
                         true
                     )
                 );
