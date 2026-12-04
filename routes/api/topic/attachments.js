@@ -38,6 +38,7 @@ module.exports = function (app) {
 
             let data = await cosUpload.upload(req, topicId);
             data.creatorId = req.user.id;
+            data.source = Attachment.SOURCES.upload;
             let attachment = Attachment.build(data);
 
             await db.transaction(async function (t) {
@@ -101,33 +102,8 @@ module.exports = function (app) {
             if (topic.Attachments && topic.Attachments.length >= attachmentLimit) {
                 return res.badRequest('Topic attachment limit reached', 2);
             }
-            let urlObject;
-            if (link) {
-                urlObject = new URL(link);
-            }
-
-            let invalidLink = false;
-            switch (source) {
-                case Attachment.SOURCES.dropbox:
-                    if (['www.dropbox.com', 'dropbox.com'].indexOf(urlObject.hostname) === -1) {
-                        invalidLink = true;
-                    }
-                    break;
-                case Attachment.SOURCES.googledrive:
-                    if (urlObject.hostname.split('.').splice(-2).join('.') !== 'google.com') {
-                        invalidLink = true;
-                    }
-                    break;
-                case Attachment.SOURCES.onedrive:
-                    if (urlObject.hostname !== '1drv.ms') {
-                        invalidLink = true;
-                    }
-                    break;
-                default:
-                    return res.badRequest('Invalid link source');
-            }
-
-            if (invalidLink) {
+            const { validateExternalAttachmentUrl } = app.get('util');
+            if (!Object.values(Attachment.SOURCES).includes(source) || source === Attachment.SOURCES.upload || !validateExternalAttachmentUrl(source, link)) {
                 return res.badRequest('Invalid link source');
             }
 

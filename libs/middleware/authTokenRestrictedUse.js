@@ -55,7 +55,7 @@ module.exports = function (req, res, next) {
 
             return res.unauthorised('JWT token has expired');
         } else {
-            logger.warn('authTokenRestrictedUse - JWT error', req.method, req.path, req.headers, err);
+            logger.warn('authTokenRestrictedUse - JWT error', req.method, req.path, err);
 
             return res.unauthorised('Invalid JWT token');
         }

@@ -285,6 +285,7 @@
     "limit": 10
   },
   "storage": {
+    "maxFileSize": 52428800,
     "allowedFileTypes": [
       "txt",
       "pdf",

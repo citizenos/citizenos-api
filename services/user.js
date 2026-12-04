@@ -122,7 +122,9 @@ module.exports = function (app) {
                         const resolvedBase = path.resolve(baseFolder);
                         const fileTarget = path.resolve(resolvedBase, path.basename(currentImageURL.pathname));
                         if (fileTarget.startsWith(resolvedBase + path.sep)) {
-                            fs.unlinkSync(fileTarget);
+                            await fs.promises.unlink(fileTarget).catch((err) => {
+                                if (err.code !== 'ENOENT') throw err;
+                            });
                         }
                     }
                 } catch (e) {
@@ -187,6 +189,7 @@ module.exports = function (app) {
                 return false;
             }
 
+            const revokedAt = new Date();
             await db.transaction(async function (t) {
                 await User.update(
                     {
@@ -194,7 +197,8 @@ module.exports = function (app) {
                         email: null,
                         company: null,
                         imageUrl: null,
-                        sourceId: null
+                        sourceId: null,
+                        passwordChangedAt: revokedAt
                     },
                     {
                         where: { id: userId },
@@ -215,6 +219,10 @@ module.exports = function (app) {
                     transaction: t
                 });
             });
+
+            if (redisCache?.setPasswordChangedAt) {
+                await redisCache.setPasswordChangedAt(userId, revokedAt.getTime());
+            }
 
             return true;
         },

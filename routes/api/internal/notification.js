@@ -37,7 +37,7 @@ module.exports = function (app) {
                             id: pdata.userId,
                             ip: pdata.ip,
                         },
-                        pdata.rev,
+                        null, // Always fetch HEAD HTML from Etherpad; webhook payload passes baseRev (pre-edit revision)
                         true
                     )
                 );
@@ -55,6 +55,9 @@ module.exports = function (app) {
 
     app.post('/api/newsletter', authApiKey, (req, res) => {
         const newsletterName = (req.body && req.body.letterName) || req.query.letterName;
+        if (typeof newsletterName !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(newsletterName)) {
+            return res.badRequest('Invalid newsletter name');
+        }
         emailLib.sendNewsletter(newsletterName);
 
         return res.ok();

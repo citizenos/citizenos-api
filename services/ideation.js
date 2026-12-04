@@ -6,11 +6,9 @@ module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
     const cosActivities = app.get('cosActivities');
-    const logger = app.get('logger');
 
     const Ideation = models.Ideation;
     const Idea = models.Idea;
-    const User = models.User;
     const Topic = models.Topic;
     const TopicIdeation = models.TopicIdeation;
     const Folder = models.Folder;
@@ -18,9 +16,6 @@ module.exports = function (app) {
     const IdeaVote = models.IdeaVote;
     const IdeaFavourite = models.IdeaFavourite;
     const IdeaAttachment = models.IdeaAttachment;
-    const Attachment = models.Attachment;
-    const Report = models.Report;
-    const IdeaReport = models.IdeaReport;
 
     const verifyTopicIdeation = async (topicId, ideationId, transaction = null) => {
         return await Ideation.findOne({
@@ -137,7 +132,7 @@ module.exports = function (app) {
                 count(i.id) as "ideasCount"
             FROM "Users" u
             JOIN "Ideas" i ON i."authorId" = u.id
-            WHERE i."ideationId" = :ideationId AND i."deletedAt" IS NULL
+            WHERE i."ideationId" = :ideationId AND i."deletedAt" IS NULL AND i.status = 'published'
             GROUP BY u.id
             ORDER BY u.name ASC
             ;
@@ -165,8 +160,7 @@ module.exports = function (app) {
             showModerated = false,
             demographicsFilter,
             status: filterStatus,
-            enrich = false,
-            keepSessionId = false
+            enrich = false
         } = filters;
 
         const limitMax = 100;
@@ -396,7 +390,12 @@ module.exports = function (app) {
      */
     const getIdeaById = async (ideaId, ideationId, userId = null, folderId = null, transaction = null, enrich = false, includeSessionId = false) => {
         let joinSql = ``;
-        let where = ` WHERE "Idea"."ideationId" = :ideationId AND "Idea".id = :ideaId`;
+        let where = ` WHERE "Idea"."ideationId" = :ideationId AND "Idea".id = :ideaId AND "Idea"."deletedAt" IS NULL`;
+        if (userId) {
+            where += ` AND ("Idea".status = 'published' OR "Idea"."authorId" = :userId)`;
+        } else {
+            where += ` AND "Idea".status = 'published'`;
+        }
         let returncolumns = ``;
         let groupBySql = ``;
 

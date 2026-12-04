@@ -11,8 +11,7 @@ module.exports = function (app) {
     const {
         PutObjectCommand,
         DeleteObjectCommand,
-        S3Client,
-        S3
+        S3Client
     } = require('@aws-sdk/client-s3');
 
     const credentials = {
@@ -20,9 +19,13 @@ module.exports = function (app) {
         secretAccessKey: config.storage.secretAccessKey
     };
 
+    const s3Client = new S3Client({
+        credentials: credentials,
+        region: config.storage.region
+    });
+
     const _getSignedUrl = async function (filename, params) {
         try {
-            const s3 = new S3(credentials);
             const bucket = config.storage.bucket;
 
             const s3Params = {
@@ -30,8 +33,9 @@ module.exports = function (app) {
                 Key: filename
             };
 
-            const data = await getSignedUrl(s3, new PutObjectCommand(Object.assign(s3Params, params)), {
-                expiresIn: '/* add value from \'Expires\' from v2 call if present, else remove */'
+            const expiresIn = Number(config.storage.signedUrlExpiresIn) || 900;
+            const data = await getSignedUrl(s3Client, new PutObjectCommand(Object.assign(s3Params, params)), {
+                expiresIn
             });
 
             return {
@@ -41,17 +45,12 @@ module.exports = function (app) {
             };
         } catch (err) {
             logger.error(err);
-            return err;
+            throw err;
         }
 
     };
 
     const _deleteFile = async function (filename) {
-        const conf = {
-            credentials: credentials,
-            region: config.storage.region
-        };
-        const s3Client = new S3Client(conf);
         const bucket = config.storage.bucket;
 
         const command = new DeleteObjectCommand({

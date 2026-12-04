@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+    branches:
+      - main
+      - development
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: citizenos
+          POSTGRES_PASSWORD: citizenos
+          POSTGRES_DB: citizenos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U citizenos -d citizenos_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: 'npm'
+          cache-dependency-path: npm-shrinkwrap.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Initialize test database schema
+        env:
+          PGPASSWORD: citizenos
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          psql -h 127.0.0.1 -U citizenos -d citizenos_test -v ON_ERROR_STOP=1 -f db/config/database.sql
+
+      - name: Run ESLint
+        run: npx eslint . --max-warnings=0
+
+      - name: Run core unit, security, and stability tests
+        env:
+          NODE_ENV: test
+          FORCE_DB_SYNC: '0'
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+          DATABASE_URL: postgres://citizenos:citizenos@127.0.0.1:5432/citizenos_test
+          DATABASE_OPTIONS: '{"dialectOptions":{"ssl":false},"logging":false}'
+          REDIS_URL: redis://127.0.0.1:6379
+          NODE_CONFIG: '{"db":{"options":{"dialectOptions":{"ssl":false}}},"session":{"cookie":{"secure":false,"sameSite":"lax"}},"email":{"provider":{"name":"noop"}}}'
+        run: |
+          ./node_modules/.bin/mocha --timeout 60000 --ui tdd --exit \
+            test/libs/bdoc.js \
+            test/libs/cosJwt.js \
+            test/libs/crypto.js \
+            test/libs/passport.js \
+            test/libs/url.js \
+            test/libs/util.js \
+            test/api/security-audit.js \
+            test/api/stability-regression.js \
+            test/api/invite.js

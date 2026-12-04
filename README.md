@@ -31,10 +31,11 @@
 
 * [Understand the architecture of CitizenOS platform](docs/index.md)
 * Software
-    * Node.JS >= 6.13.1 (https://github.com/mklement0/n-install) 
-    * PostgreSQL >= 9.5
+    * Node.js `24.19.0` (see `engines.node` in `package.json`)
+    * PostgreSQL >= 15
+    * Redis >= 7
     * Etherpad-Lite - https://github.com/citizenos/etherpad-lite-heroku. See the README.md and use the `config/local.json.example` as a basis to get the right plugin configuration.
-    * OPTIONAL: 7zip (https://www.7-zip.org/) - `7z` executable in PATH. Used to generate BDOC-s wrapped in ZIP, initially used and designed for containers sent to Estonian Parliament. To install on Debian/Ubuntu (`apt-get install p7zip-full`).
+    * OPTIONAL: 7zip (https://www.7-zip.org/) - `7z` executable in PATH. Used to generate BDOC-s wrapped in ZIP, initially used and designed for containers sent to Estonian Parliament. To install on Debian/Ubuntu (`apt-get install 7zip` or `apt-get install p7zip-full`).
 
 ### Installing
 
@@ -85,10 +86,13 @@ You need to do the following to update Citizen OS on your server:
 * Pull new code from GitHub. Production environments should use `prod` branch.
 * Run migrations on your DB to apply DB changes - https://github.com/citizenos/citizenos-api/wiki/DB-Migrations
 
-### Testing
+### Testing & Linting
 
-* You need an instance of `citizenos-api` and `etherpad-lite` running before you execute tests.
-* `npm test`
+* Ensure PostgreSQL and Redis are running (plus `etherpad-lite` for full end-to-end Etherpad integration specs).
+* Run Mocha tests: `npm test`
+* Run parallel worker tests (after initializing worker DBs with `DATABASE_URL=... npm run test:setup`): `npm run test:parallel`
+* Run ESLint (0 warnings enforced in CI): `npm run eslint`
+* Container setup: `docker compose up` (see `Dockerfile` and `docker-compose.yml`); CI runs via `.github/workflows/ci.yml`.
 
 ### Debugging
 
@@ -116,8 +120,7 @@ Google+ API is not enabled. Enable Google+ API at https://console.developers.goo
 
 ### Pull requests
 
-* All pull requests to `master` branch
-* Live site runs on `prod` branch
+* All pull requests target `development` (integration) or `main` (release)
 
 ### DB changes
 

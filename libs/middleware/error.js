@@ -14,7 +14,7 @@
  *
  * @see http://expressjs.com/en/guide/error-handling.html
  */
-function cosErrorHandler (err, req, res, _next) {
+function cosErrorHandler (err, req, res, next) {
     const logger = req.app.get('logger') || console;
 
     logger.error(
@@ -25,7 +25,11 @@ function cosErrorHandler (err, req, res, _next) {
         err
     );
 
-    let status = err.status || 500;
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    let status = err.status || err.statusCode || 500;
     const env = req.app?.get ? req.app.get('env') : process.env.NODE_ENV;
     const isProduction = env === 'production';
     let message = (status >= 500 && isProduction) ? 'Internal Server Error' : (err.message || 'Internal Server Error');

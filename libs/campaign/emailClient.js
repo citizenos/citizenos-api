@@ -44,7 +44,7 @@ const emailClient = function (config) {
             });
             break;
         case 'terminal':
-            provider = require('campaign-terminal')();
+            provider = require('./terminal')();
             break;
         case 'noop':
             provider = {
