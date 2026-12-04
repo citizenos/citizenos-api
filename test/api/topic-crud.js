@@ -18,6 +18,16 @@ const etherpadClient = app.get('etherpadClient');
 const cosEtherpad = app.get('cosEtherpad');
 const cosSignature = app.get('cosSignature');
 const jwt = app.get('jwt');
+const topicHelper = require('./lib/topicHelper');
+module.exports.topicCreate = topicHelper.topicCreate;
+module.exports.topicUpdate = topicHelper.topicUpdate;
+module.exports.topicFavouriteCreate = topicHelper.topicFavouriteCreate;
+module.exports.topicDelete = topicHelper.topicDelete;
+module.exports.topicMemberGroupsCreate = topicHelper.topicMemberGroupsCreate;
+module.exports.topicReportCreate = topicHelper.topicReportCreate;
+module.exports.topicVoteCreate = topicHelper.topicVoteCreate;
+module.exports.topicVoteVote = topicHelper.topicVoteVote;
+
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
 const memberLib = require('./lib/members')(app);
@@ -31,7 +41,6 @@ const TopicMemberUser = models.TopicMemberUser;
 const TopicMemberGroup = models.TopicMemberGroup;
 const Vote = models.Vote;
 
-const topicHelper = require('./lib/topicHelper');
 const {
     _padRead,
     _parsePadUrl,
@@ -54,17 +63,6 @@ const {
     topicVoteStatus,
     topicVoteVote
 } = topicHelper;
-
-module.exports = {
-    topicCreate: topicHelper.topicCreate,
-    topicUpdate: topicHelper.topicUpdate,
-    topicFavouriteCreate: topicHelper.topicFavouriteCreate,
-    topicDelete: topicHelper.topicDelete,
-    topicMemberGroupsCreate: topicHelper.topicMemberGroupsCreate,
-    topicReportCreate: topicHelper.topicReportCreate,
-    topicVoteCreate: topicHelper.topicVoteCreate,
-    topicVoteVote: topicHelper.topicVoteVote
-};
 
 if (_isMainTestFile) suite('Users', function () {
 
