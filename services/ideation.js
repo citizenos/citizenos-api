@@ -1,6 +1,9 @@
 'use strict';
 
 const _ = require('lodash');
+const DomainError = require('../src/shared/utils/DomainError');
+const createIdeationAttachmentsService = require('../src/domains/ideation/services/ideationAttachments.service');
+const createIdeationReportsService = require('../src/domains/ideation/services/ideationReports.service');
 
 module.exports = function (app) {
     const models = app.get('models');
@@ -1509,9 +1512,82 @@ module.exports = function (app) {
         });
     };
 
+    const verifyPublicTopicIdeation = async (topicId, ideationId, transaction = null) => {
+        const ideation = await verifyTopicIdeation(topicId, ideationId, transaction);
+        const topic = ideation?.Topics?.[0];
+        if (!ideation || !topic || topic.visibility === Topic.VISIBILITY.private) {
+            return null;
+        }
+        return ideation;
+    };
+
+    const verifyPublicIdeaInTopic = async (topicId, ideationId, ideaId, { paranoidIdea = true } = {}) => {
+        const idea = await Idea.findOne({
+            where: { id: ideaId },
+            paranoid: paranoidIdea,
+            include: [{
+                model: Ideation,
+                where: { id: ideationId },
+                required: true,
+                include: [{
+                    model: Topic,
+                    where: { id: topicId },
+                    required: true
+                }]
+            }]
+        });
+        const topic = idea?.Ideation?.Topics?.[0];
+        if (!idea || !topic || topic.visibility === Topic.VISIBILITY.private) {
+            return null;
+        }
+        return idea;
+    };
+
+    const openIdeasExportStream = async (ideationId) => {
+        const query = await exportIdeas(ideationId);
+        const connectionManager = db.connectionManager;
+        const connection = await connectionManager.getConnection();
+        let released = false;
+        const release = () => {
+            if (!released) {
+                released = true;
+                connectionManager.releaseConnection(connection);
+            }
+        };
+
+        let stream;
+        try {
+            stream = connection.query(query);
+        } catch (queryErr) {
+            release();
+            throw queryErr;
+        }
+
+        return { stream, release };
+    };
+
+    const addIdeaToFolders = async (ideaId, ideationId, topicId, folderIds, userId, activityContext) => {
+        const idea = await verifyIdeaInTopic(topicId, ideationId, ideaId);
+        if (!idea) {
+            throw DomainError.notFound();
+        }
+
+        await db.transaction(async (t) => {
+            for (const folderId of folderIds) {
+                await addIdeasToFolder(folderId, ideationId, topicId, [ideaId], userId, activityContext, t);
+            }
+        });
+    };
+
+    const ideationAttachmentsService = createIdeationAttachmentsService(app, { getAttachments });
+    const ideationReportsService = createIdeationReportsService(app, { verifyIdeaInTopic });
+
     return {
+        ATTACHMENT_TYPES: IdeaAttachment.ATTACHMENT_TYPES,
         verifyTopicIdeation,
+        verifyPublicTopicIdeation,
         verifyIdeaInTopic,
+        verifyPublicIdeaInTopic,
         verifyFolderInTopic,
         getById,
         getParticipants,
@@ -1529,15 +1605,19 @@ module.exports = function (app) {
         updateFolder,
         deleteFolder,
         addIdeasToFolder,
+        addIdeaToFolders,
         deleteIdeaFromFolder,
         getAttachments,
         getReportById,
         exportIdeas,
+        openIdeasExportStream,
         createIdeaVote,
         getIdeaVoteResults,
         listIdeaVotes,
         moderateIdeaReport,
         favouriteIdea,
-        unfavouriteIdea
+        unfavouriteIdea,
+        ...ideationAttachmentsService,
+        ...ideationReportsService
     };
 };

@@ -5,13 +5,7 @@ const { capitalizeFirstLetter, sanitizeCsvRow } = require('../../../libs/util');
 module.exports = function (app) {
     const logger = app.get('logger');
     const loginCheck = app.get('middleware.loginCheck');
-    const models = app.get('models');
-    const db = models.sequelize;
     const fastCsv = app.get('fastCsv');
-
-    const Ideation = models.Ideation;
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
 
     const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
@@ -19,7 +13,7 @@ module.exports = function (app) {
     /**
      * Create an Ideation
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null, [Topic.STATUSES.draft]), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null, [topicService.STATUSES.draft]), async (req, res, next) => {
         try {
             const data = {
                 question: req.body.question,
@@ -77,7 +71,7 @@ module.exports = function (app) {
     /**
      * Routes for Ideation and Participants
      */
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/participants', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/participants', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
             if (!ideation) return res.notFound();
@@ -89,10 +83,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/participants', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
-            if (!topic || !topic.Ideations?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const ideation = await ideationService.verifyPublicTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) {
                 return res.notFound();
             }
             return _readIdeationParticipants(req, res, next);
@@ -101,7 +93,7 @@ module.exports = function (app) {
         }
     });
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
             if (!ideation) return res.notFound();
@@ -113,10 +105,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
-            if (!topic || !topic.Ideations?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const ideation = await ideationService.verifyPublicTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) {
                 return res.notFound();
             }
             return _readIdeation(req, res, next);
@@ -128,29 +118,12 @@ module.exports = function (app) {
     /**
      * Download Ideation Ideas
      */
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/download', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async (req, res, next) => {
         try {
             const ideationId = req.params.ideationId;
             const topicIdeation = await ideationService.verifyTopicIdeation(req.params.topicId, ideationId);
             if (!topicIdeation) return res.notFound();
-            const query = await ideationService.exportIdeas(ideationId);
-            const connectionManager = db.connectionManager;
-            const connection = await connectionManager.getConnection();
-            let released = false;
-            const release = () => {
-                if (!released) {
-                    released = true;
-                    connectionManager.releaseConnection(connection);
-                }
-            };
-
-            let stream;
-            try {
-                stream = connection.query(query);
-            } catch (queryErr) {
-                release();
-                throw queryErr;
-            }
+            const { stream, release } = await ideationService.openIdeasExportStream(ideationId);
 
             const csvStream = fastCsv.format({
                 headers: true,
@@ -213,16 +186,15 @@ module.exports = function (app) {
     /**
      * Update an Ideation
      */
-    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation]), async (req, res, next) => {
+    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation]), async (req, res, next) => {
         try {
             const fieldsAllowed = ['deadline', 'disableReplies', 'template', 'demographicsConfig'];
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
+            const existingIdeation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
+            const topic = existingIdeation?.Topics?.[0];
 
-            if (!topic?.Ideations?.length) return res.notFound();
+            if (!existingIdeation || !topic) return res.notFound();
 
-            if (topic.status === Topic.STATUSES.draft) {
+            if (topic.status === topicService.STATUSES.draft) {
                 fieldsAllowed.push('question');
                 fieldsAllowed.push('allowAnonymous');
             }
@@ -252,7 +224,7 @@ module.exports = function (app) {
     /**
      * Delete an Ideation
      */
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async (req, res, next) => {
         try {
             await ideationService.destroy(req.params.ideationId, req.params.topicId, req.user.userId || req.user.id, {
                 ip: req.ip,

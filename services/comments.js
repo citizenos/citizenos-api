@@ -35,11 +35,23 @@ module.exports = function (app) {
      * - topicRelationModel (e.g. models.TopicDiscussion, optional)
      * - listByTopic (boolean) if true, lists comments by topicId (Discussion style), else by parentId (Idea style)
      */
+    const CONTEXT_DEFAULTS = {
+        Discussion: {
+            parentModel: models.Discussion,
+            joinModel: models.DiscussionComment
+        },
+        Idea: {
+            parentModel: models.Idea,
+            joinModel: models.IdeaComment
+        }
+    };
+
     return function (contextOptions) {
+        const defaults = CONTEXT_DEFAULTS[contextOptions.contextName] || {};
         const {
-            parentModel,
+            parentModel = defaults.parentModel,
             parentIdParam,
-            joinModel,
+            joinModel = defaults.joinModel,
             joinParentIdField,
             contextName,
             listByTopic
