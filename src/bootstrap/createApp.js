@@ -254,6 +254,10 @@ app.set('mu', mu);
 app.set('models', models);
 app.set('QueryStream', QueryStream);
 
+const accessService = require('../domains/access')(app);
+container.register('accessService', accessService);
+container.register('permissionsService', accessService);
+
 app.set('notifications', notifications(app));
 app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));

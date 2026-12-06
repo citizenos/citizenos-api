@@ -10,6 +10,7 @@ module.exports = function (app) {
     const User = models.User;
     const Request = models.Request;
     const logger = app.get('logger');
+    const getAccessService = () => app.get('accessService') || app.get('permissionsService');
 
     const parseActivity = async function (activity) {
         if (activity.data.type === 'Update' && Array.isArray(activity.data.result)) {
@@ -327,107 +328,26 @@ module.exports = function (app) {
 
     const getGroupMemberUsers = async (groupIds, activityType) => {
         try {
-            const members = await db
-                .query(
-                    `
-                    SELECT
-                        array_agg(u.id) as users
-                    FROM "GroupMemberUsers" gm
-                        JOIN "Users" u ON (u.id = gm."userId")
-                    JOIN "UserNotificationSettings" usn ON usn."userId" = u.id AND usn."groupId" = gm."groupId" AND usn.preferences->> :activityType = 'true' AND usn."allowNotifications" = true
-                    WHERE gm."groupId" IN (:groupIds)
-                    AND gm."deletedAt" IS NULL
-                    ;`,
-                    {
-                        replacements: {
-                            groupIds: groupIds,
-                            activityType
-                        },
-                        type: db.QueryTypes.SELECT,
-                        raw: true
-                    }
-                );
-
-            return members[0].users || [];
-        } catch (err) {
-            console.log(err);
-        }
-
-    }
-    const getTopicMemberUsers = async (topicIds, activityType) => {
-        try {
-            const users = await db
-                .query(
-                    `
-              SELECT
-                array_agg(tmu.id) as users
-              FROM (
-                SELECT
-                tm.id,
-                tm."topicId"
-                FROM (
-                    SELECT DISTINCT ON(id)
-                        tm."memberId" as id,
-                        tm."level",
-                        t.id as "topicId",
-                        u.name,
-                        u.company,
-                        u."imageUrl",
-                        u.email
-                    FROM "Topics" t
-                    JOIN (
-                        SELECT
-                            tmu."topicId",
-                            tmu."userId" AS "memberId",
-                            tmu."level"::text,
-                            1 as "priority"
-                        FROM "TopicMemberUsers" tmu
-                        WHERE tmu."deletedAt" IS NULL
-                        UNION
-                        SELECT
-                            tmg."topicId",
-                            gm."userId" AS "memberId",
-                            tmg."level"::text,
-                            2 as "priority"
-                        FROM "TopicMemberGroups" tmg
-                        LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
-                        WHERE tmg."deletedAt" IS NULL
-                        AND gm."deletedAt" IS NULL
-                    ) AS tm ON (tm."topicId" = t.id)
-                    JOIN "Users" u ON (u.id = tm."memberId")
-                    WHERE t.id IN (:topicIds)
-                    ORDER BY id, tm.priority, tm."level"::"enum_TopicMemberUsers_level" DESC
-                ) tm
-                LEFT JOIN "TopicMemberUsers" tmu ON (tmu."userId" = tm.id AND tmu."topicId" IN (:topicIds))
-                LEFT JOIN (
-                    SELECT gm."userId", tmg."groupId", tmg."topicId", tmg.level, g.name
-                    FROM "GroupMemberUsers" gm
-                    LEFT JOIN "TopicMemberGroups" tmg ON tmg."groupId" = gm."groupId"
-                    LEFT JOIN "Groups" g ON g.id = tmg."groupId" AND g."deletedAt" IS NULL
-                    WHERE gm."deletedAt" IS NULL
-                    AND tmg."deletedAt" IS NULL
-                ) tmg ON tmg."topicId" IN (:topicIds) AND (tmg."userId" = tm.id)
-                GROUP BY tm.id, tm.level, tmu.level, tm.name, tm.company, tm."imageUrl", tm.email, tm."topicId"
-                ) tmu
-                JOIN "UserNotificationSettings" usn ON usn."userId" = tmu.id AND usn."deletedAt" IS NULL AND usn."topicId" = tmu."topicId" AND usn.preferences->> :activityType = 'true' AND usn."allowNotifications" = true
-             ;`,
-                    {
-                        replacements: {
-                            topicIds: topicIds,
-                            activityType
-                        },
-                        type: db.QueryTypes.SELECT,
-                        raw: true,
-                        nest: true
-                    }
-                );
-
-            return users[0]?.users || [];
+            const memberIds = await getAccessService().getGroupMemberUserIds(groupIds);
+            if (!memberIds.length) return [];
+            const matchedUsers = await filterUsersBySettings(memberIds, [], groupIds, activityType);
+            return matchedUsers.map((u) => u.id);
         } catch (err) {
             logger.error(err);
             return [];
         }
-    }
+    };
+    const getTopicMemberUsers = async (topicIds, activityType) => {
+        try {
+            const memberIds = await getAccessService().getTopicMemberUserIds(topicIds);
+            if (!memberIds.length) return [];
+            const matchedUsers = await filterUsersBySettings(memberIds, topicIds, [], activityType);
+            return matchedUsers.map((u) => u.id);
+        } catch (err) {
+            logger.error(err);
+            return [];
+        }
+    };
 
     const filterUsersBySettings = async (userIds, topicIds, groupIds, activityType) => {
         userIds = userIds.filter((item) => { return item.length > 0 });
@@ -500,6 +420,7 @@ module.exports = function (app) {
         }
 
         if (users.length) {
+            users = Array.from(new Set(users));
             users = await filterUsersBySettings(users, activity.topicIds, activity.groupIds, activityType);
         }
 

@@ -310,7 +310,7 @@ citizenos-api/
 - **Verifitseerimine:** `npm run eslint`, `npm test`, `npm run dbmigrate`.
 
 ### Faas 1 — Läbivate sõlmpunktide lahtisidumine (`access`, `eid`, `mail`, `eventBus`)
-- [ ] Täiendada `src/domains/access/`: koondada sinna kogu dubleeritud õiguste ja efektiivsete liikmete SQL failidest `services/permissions.js`, `routes/api/internal/topic.js`, `routes/api/internal/cron.js`, `libs/email.js`, `libs/notifications.js`, `services/vote.js`.
+- [x] Täiendada `src/domains/access/`: koondada sinna kogu dubleeritud õiguste ja efektiivsete liikmete SQL failidest `services/permissions.js`, `routes/api/internal/topic.js`, `routes/api/internal/cron.js`, `libs/email.js`, `libs/notifications.js`, `services/vote.js`.
 - [ ] Eraldada `src/shared/eid/`: tõsta `smartId`, `mobileId`, `webEid`, `certTrust` ja e-ID staatuskontroll `services/auth.js`-st ühisesse taristumoodulisse (kasutavad nii `identity` kui `votes`).
 - [ ] Luua `src/bootstrap/eventBus.js` + `DomainEvents` (Transactional Outbox) mudel ja migratsioon (Faas 1-s käivitusega `t.afterCommit` sees).
 - [ ] Lahutada `libs/cosActivities.js` -> `libs/notifications.js` -> `libs/email.js` kett:
