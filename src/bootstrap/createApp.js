@@ -262,6 +262,8 @@ const eventBus = require('./eventBus')(app);
 container.register('eventBus', eventBus);
 
 app.set('notifications', notifications(app));
+require('../domains/topic/subscribers/activity.subscriber')(app);
+require('../domains/activity/subscribers/notifications.subscriber')(app);
 app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
 app.set('util', require('../../libs/util'));
@@ -287,7 +289,9 @@ if (typeof config.email === 'string') {
     config.email = JSON.parse(config.email); // Support JSON string from ENV
 }
 config.email.layout = config.email.layout || path.join(EMAIL_TEMPLATE_ROOT, 'layouts/default.html');
-app.set('emailClient', require('../../libs/campaign/emailClient')(config.email));
+const mail = require('../shared/mail')(app);
+container.register('mail', mail);
+container.register('emailClient', mail.emailClient);
 app.set('email', require('../../libs/email')(app));
 
 // Authentication with Passport - http://passportjs.org/guide/
