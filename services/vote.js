@@ -1,5 +1,7 @@
 'use strict';
 
+const DomainError = require('../src/shared/utils/DomainError');
+
 module.exports = function (app) {
     const cosActivities = app.get('cosActivities');
     const cosSignature = app.get('cosSignature');
@@ -133,25 +135,18 @@ module.exports = function (app) {
         return null;
     };
 
-    const handleTopicVoteHard = async function (vote, req, res) {
+    const handleTopicVoteHard = async function (vote, { topicId, userId: initialUserId, certificate, pid, phoneNumber, countryCode, activityContext }) {
         try {
             const flowStartMs = Date.now();
             const voteId = vote.id;
-            let userId = req.user ? req.user.userId : null;
+            let userId = initialUserId || null;
 
-            //idCard
-            const certificate = req.body.certificate;
-            //mID
-            const pid = req.body.pid;
-            const phoneNumber = req.body.phoneNumber;
-            //smart-ID
-            const countryCode = req.body.countryCode;
             let personalInfo;
             let signingMethod;
             let cachedDocumentNumber = null;
 
             if (!certificate && !(pid && (phoneNumber || countryCode))) {
-                return res.badRequest('Vote with hard authentication requires users certificate when signing with ID card OR phoneNumber+pid when signing with mID', 9);
+                throw DomainError.badRequest('Vote with hard authentication requires users certificate when signing with ID card OR phoneNumber+pid when signing with mID', 9);
             }
 
             if (pid && countryCode) {
@@ -196,7 +191,7 @@ module.exports = function (app) {
                 if (typeof smartIdcertificate !== 'string' || !smartIdcertificate.trim()) {
                     const endResult = smartIdCertResult?.sessionData?.result?.endResult || smartIdCertResult?.sessionData?.state;
                     if (endResult === 'USER_REFUSED' || endResult === 'TIMEOUT') {
-                        return res.badRequest('User has cancelled the signing process', 10);
+                        throw DomainError.badRequest('User has cancelled the signing process', 10);
                     }
                     throw new Error('Smart-ID certificate retrieval failed');
                 }
@@ -217,7 +212,7 @@ module.exports = function (app) {
                 mobileIdCertificate = await mobileId.getUserCertificate(pid, phoneNumber);
 
                 if (mobileIdCertificate.data && mobileIdCertificate.data.result === 'NOT_FOUND') {
-                    return res.notFound();
+                    throw DomainError.notFound();
                 }
                 certificateInfo = {
                     certificate: mobileIdCertificate,
@@ -246,7 +241,7 @@ module.exports = function (app) {
                 if (userId) {
                     await _checkAuthenticatedUser(userId, personalInfo, t);
                 } else { // Un-authenticated User, find or create one.
-                    const user = (await getAuthHelpers().getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req, t))[0];
+                    const user = (await getAuthHelpers().getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, activityContext, t))[0];
                     userId = user.id;
                 }
 
@@ -307,7 +302,7 @@ module.exports = function (app) {
                 signingTime: signingTime,
                 signingMethod,
                 userId: userId, // Required for un-authenticated signing.
-                topicId: req.params.topicId,
+                topicId: topicId,
                 voteId: voteId // saves one run of "handleTopicVotePreconditions" in the /sign
             };
 
@@ -327,26 +322,26 @@ module.exports = function (app) {
                         break;
                     case 101:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('Invalid input parameters.', 20);
+                        throw DomainError.badRequest('Invalid input parameters.', 20);
                     case 301:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('User is not a Mobile-ID client. Please double check phone number and/or id code.', 21);
+                        throw DomainError.badRequest('User is not a Mobile-ID client. Please double check phone number and/or id code.', 21);
                     case 302:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('User certificates are revoked or suspended.', 22);
+                        throw DomainError.badRequest('User certificates are revoked or suspended.', 22);
                     case 303:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('User certificate is not activated.', 23);
+                        throw DomainError.badRequest('User certificate is not activated.', 23);
                     case 304:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('User certificate is suspended.', 24);
+                        throw DomainError.badRequest('User certificate is suspended.', 24);
                     case 305:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
-                        return res.badRequest('User certificate is expired.', 25);
+                        throw DomainError.badRequest('User certificate is expired.', 25);
                     default:
                         if (prepared) await cosSignature.cleanupPreparedSigning(voteId, prepared.signatureId, prepared.hash);
                         logger.error('Unhandled DDS status code', signInitResponse.statusCode);
-                        return res.internalServerError();
+                        throw DomainError.internal();
                 }
             }
 
@@ -359,117 +354,59 @@ module.exports = function (app) {
             });
 
             if (signingMethod === Vote.SIGNING_METHODS.idCard) {
-                return res.ok({
-                    signedInfoDigest: signInitResponse.signableHash,
-                    signedInfoHashType: cryptoLib.getHashType(signInitResponse.signableHash),
-                    token: token
-                }, 1);
+                return {
+                    statusCode: 1,
+                    data: {
+                        signedInfoDigest: signInitResponse.signableHash,
+                        signedInfoHashType: cryptoLib.getHashType(signInitResponse.signableHash),
+                        token: token
+                    }
+                };
             }
 
-            return res.ok({
-                challengeID: signInitResponse.challengeID,
-                token: token
-            }, 1);
+            return {
+                statusCode: 1,
+                data: {
+                    challengeID: signInitResponse.challengeID,
+                    token: token
+                }
+            };
         } catch (error) {
+            if (error.isDomainError) {
+                throw error;
+            }
             switch (error.message) {
                 case 'Personal ID already connected to another user account.':
-                    return res.badRequest(error.message, 30)
+                    throw DomainError.badRequest(error.message, 30);
                 case 'User account already connected to another PID.':
-                    return res.badRequest(error.message, 31);
+                    throw DomainError.badRequest(error.message, 31);
                 case 'Invalid signature':
                 case 'Invalid vote signature.':
-                    return res.badRequest(error.message, 32);
+                    throw DomainError.badRequest(error.message, 32);
                 case 'Invalid certificate issuer':
                 case 'Certificate issuer is not trusted.':
                 case 'Certificate is not valid for client authentication.':
-                    return res.badRequest(error.message, 33);
+                    throw DomainError.badRequest(error.message, 33);
                 case 'Certificate not active':
-                    return res.badRequest(error.message, 34);
+                    throw DomainError.badRequest(error.message, 34);
                 case 'phoneNumber must contain of + and numbers(8-30)':
-                    return res.badRequest(error.message, 21);
+                    throw DomainError.badRequest(error.message, 21);
                 case 'nationalIdentityNumber must contain of 11 digits':
-                    return res.badRequest(error.message, 22);
+                    throw DomainError.badRequest(error.message, 22);
                 case 'Bad Request':
-                    return res.badRequest();
+                    throw DomainError.badRequest();
                 case 'Not Found':
-                    return res.notFound();
+                    throw DomainError.notFound();
                 default:
                     logger.error('handleTopicVoteHard unhandled error', error);
-                    return res.badRequest('Bad Request');
+                    throw DomainError.badRequest('Bad Request');
             }
         }
     };
 
-    const topicDownloadBdocFinal = async function (req, res, next) {
-        const topicId = req.params.topicId;
-        const voteId = req.params.voteId;
-        const include = req.query.include;
-        let finalDocStream;
-        try {
-            const topic = await Topic
-                .findOne({
-                    where: {
-                        id: topicId
-                    },
-                    include: [
-                        {
-                            model: Vote,
-                            where: {
-                                id: voteId,
-                                authType: Vote.AUTH_TYPES.hard
-                            }
-                        }
-                    ]
-                });
-            const vote = topic.Votes[0];
-
-            // TODO: Once we implement the the "endDate>now -> followUp" we can remove Topic.STATUSES.voting check
-            if ((vote.endsAt && vote.endsAt.getTime() > new Date().getTime() && topic.status === Topic.STATUSES.voting) || topic.status === Topic.STATUSES.voting) {
-                return res.badRequest('The Vote has not ended.');
-            }
-
-            let userId = '';
-            if (req.user) {
-                userId = req.user.userId
-            }
-
-            await cosActivities
-                .downloadFinalContainerActivity({
-                    voteId,
-                    topicId
-                }, {
-                    type: 'User',
-                    id: userId,
-                    ip: req.ip
-                },
-                    req.method + ' ' + req.path
-                );
-
-            if (req.query.accept === 'application/x-7z-compressed') {
-                res.set('Content-disposition', 'attachment; filename=final.7z');
-                res.set('Content-type', 'application/x-7z-compressed');
-                finalDocStream = await cosSignature.getFinalBdoc(topicId, voteId, include, true);
-            } else {
-                res.set('Content-disposition', 'attachment; filename=final.bdoc');
-                res.set('Content-type', 'application/vnd.etsi.asic-e+zip');
-                finalDocStream = await cosSignature.getFinalBdoc(topicId, voteId, include);
-            }
-
-            return finalDocStream.pipe(res);
-        } catch (e) {
-            return next(e);
-        }
-    };
-
-    /**
-     * Download final vote Zip container
-     */
-
-    const topicDownloadZipFinal = async function (req, res, next) {
-        const topicId = req.params.topicId;
-        const voteId = req.params.voteId;
-        try {
-            const topic = await Topic.findOne({
+    const topicDownloadBdocFinal = async function ({ topicId, voteId, include, accept, userId, activityContext }) {
+        const topic = await Topic
+            .findOne({
                 where: {
                     id: topicId
                 },
@@ -478,32 +415,88 @@ module.exports = function (app) {
                         model: Vote,
                         where: {
                             id: voteId,
-                            authType: Vote.AUTH_TYPES.soft
+                            authType: Vote.AUTH_TYPES.hard
                         }
                     }
                 ]
             });
 
-            const vote = topic.Votes[0];
-
-            // TODO: Once we implement the the "endDate>now -> followUp" we can remove Topic.STATUSES.voting check
-            if ((vote.endsAt && vote.endsAt.getTime() > new Date().getTime() && topic.status === Topic.STATUSES.voting) || topic.status === Topic.STATUSES.voting) {
-                return res.badRequest('The Vote has not ended.');
-            }
-
-            res.set('Content-disposition', 'attachment; filename=final.zip');
-            res.set('Content-type', 'application/zip');
-
-            const finalDocStream = await cosSignature.getFinalZip(topicId, voteId, true);
-
-            return finalDocStream.pipe(res);
-        } catch (err) {
-            return next(err);
+        if (!topic || !topic.Votes || !topic.Votes.length) {
+            throw DomainError.notFound();
         }
+        const vote = topic.Votes[0];
+
+        // TODO: Once we implement the the "endDate>now -> followUp" we can remove Topic.STATUSES.voting check
+        if ((vote.endsAt && vote.endsAt.getTime() > new Date().getTime() && topic.status === Topic.STATUSES.voting) || topic.status === Topic.STATUSES.voting) {
+            throw DomainError.badRequest('The Vote has not ended.');
+        }
+
+        await cosActivities
+            .downloadFinalContainerActivity({
+                voteId,
+                topicId
+            }, {
+                type: 'User',
+                id: userId || '',
+                ip: activityContext?.ip
+            },
+                activityContext ? (activityContext.method + ' ' + activityContext.path) : ''
+            );
+
+        if (accept === 'application/x-7z-compressed') {
+            return {
+                stream: await cosSignature.getFinalBdoc(topicId, voteId, include, true),
+                filename: 'final.7z',
+                contentType: 'application/x-7z-compressed'
+            };
+        }
+
+        return {
+            stream: await cosSignature.getFinalBdoc(topicId, voteId, include),
+            filename: 'final.bdoc',
+            contentType: 'application/vnd.etsi.asic-e+zip'
+        };
+    };
+
+    /**
+     * Download final vote Zip container
+     */
+
+    const topicDownloadZipFinal = async function ({ topicId, voteId }) {
+        const topic = await Topic.findOne({
+            where: {
+                id: topicId
+            },
+            include: [
+                {
+                    model: Vote,
+                    where: {
+                        id: voteId,
+                        authType: Vote.AUTH_TYPES.soft
+                    }
+                }
+            ]
+        });
+
+        if (!topic || !topic.Votes || !topic.Votes.length) {
+            throw DomainError.notFound();
+        }
+        const vote = topic.Votes[0];
+
+        // TODO: Once we implement the the "endDate>now -> followUp" we can remove Topic.STATUSES.voting check
+        if ((vote.endsAt && vote.endsAt.getTime() > new Date().getTime() && topic.status === Topic.STATUSES.voting) || topic.status === Topic.STATUSES.voting) {
+            throw DomainError.badRequest('The Vote has not ended.');
+        }
+
+        return {
+            stream: await cosSignature.getFinalZip(topicId, voteId, true),
+            filename: 'final.zip',
+            contentType: 'application/zip'
+        };
     };
 
 
-    const handleHardVotingFinalization = async (req, userId, topicId, voteId, idSignFlowData, context, transaction) => {
+    const handleHardVotingFinalization = async (isAuthenticated, ip, userId, topicId, voteId, idSignFlowData, context, transaction) => {
         // Store vote options
         const voteOptions = idSignFlowData.voteOptions;
         const optionGroupId = util.randomString(8);
@@ -525,11 +518,11 @@ module.exports = function (app) {
         });
 
         // Authenticated User signing, check the user connection
-        if (req.user) {
+        if (isAuthenticated) {
             await _checkAuthenticatedUser(userId, idSignFlowData.personalInfo, transaction);
         }
 
-        await handleVoteLists(req, userId, topicId, voteId, voteOptions, context, transaction);
+        await handleVoteLists(ip, userId, topicId, voteId, voteOptions, context, transaction);
 
         await UserConnection.upsert(
             {
@@ -544,21 +537,15 @@ module.exports = function (app) {
         );
     };
 
-    const handleTopicVoteSign = async function (req, res, next) {
-        const topicId = req.params.topicId;
-        const voteId = req.params.voteId;
-
-        const token = req.body.token;
-        const signatureValue = req.body.signatureValue;
-
+    const handleTopicVoteSign = async function ({ topicId, voteId, token, signatureValue, authenticatedUserId, activityContext }) {
         if (!token) {
-            logger.warn('Missing required parameter "token"', req.ip, req.path);
+            logger.warn('Missing required parameter "token"', activityContext?.ip, activityContext?.path);
 
-            return res.badRequest('Missing required parameter "token"');
+            throw DomainError.badRequest('Missing required parameter "token"');
         }
 
         if (!signatureValue) {
-            return res.badRequest('Missing signature', 1);
+            throw DomainError.badRequest('Missing signature', 1);
         }
 
         let tokenData;
@@ -569,32 +556,33 @@ module.exports = function (app) {
             idSignFlowData = cryptoLib.decrypt(config.session.secret, tokenData.sessionDataEncrypted);
         } catch (err) {
             if (err.name === 'TokenExpiredError') {
-                logger.info('loginCheck - JWT token has expired', req.method, req.path, err);
+                logger.info('loginCheck - JWT token has expired', activityContext?.method, activityContext?.path, err);
 
-                return res.unauthorised('JWT token has expired');
+                throw DomainError.unauthorised('JWT token has expired');
             } else {
-                logger.warn('loginCheck - JWT error', req.method, req.path, err.message);
+                logger.warn('loginCheck - JWT error', activityContext?.method, activityContext?.path, err.message);
 
-                return res.unauthorised('Invalid JWT token');
+                throw DomainError.unauthorised('Invalid JWT token');
             }
         }
 
         if (!idSignFlowData || voteId !== idSignFlowData.voteId || (idSignFlowData.topicId && topicId !== idSignFlowData.topicId)) {
             logger.warn('Invalid token provider for vote.', voteId, idSignFlowData?.voteId, topicId, idSignFlowData?.topicId);
 
-            return res.badRequest('Invalid token for the vote');
+            throw DomainError.badRequest('Invalid token for the vote');
         }
 
-        if (req.user && idSignFlowData.userId && req.user.userId !== idSignFlowData.userId) {
-            return res.forbidden('Invalid token for user');
+        if (authenticatedUserId && idSignFlowData.userId && authenticatedUserId !== idSignFlowData.userId) {
+            throw DomainError.forbidden('Invalid token for user');
         }
 
         const tv = await TopicVote.findOne({ where: { topicId: topicId, voteId: voteId } });
         if (!tv) {
-            return res.notFound();
+            throw DomainError.notFound();
         }
 
-        const userId = req.user ? req.user.userId : idSignFlowData.userId; // Auth has User in session, but un-authenticated in idSignFlowData
+        const userId = authenticatedUserId || idSignFlowData.userId; // Auth has User in session, but un-authenticated in idSignFlowData
+        const activityContextStr = activityContext ? (activityContext.method + ' ' + activityContext.path) : '';
 
         try {
             const voteOptions = idSignFlowData.voteOptions;
@@ -625,7 +613,7 @@ module.exports = function (app) {
             }
 
             await db.transaction(async function (t) {
-                await handleHardVotingFinalization(req, userId, topicId, voteId, idSignFlowData, req.method + ' ' + req.path, t);
+                await handleHardVotingFinalization(Boolean(authenticatedUserId), activityContext?.ip, userId, topicId, voteId, idSignFlowData, activityContextStr, t);
 
                 await VoteUserContainer.destroy({
                     where: {
@@ -651,39 +639,36 @@ module.exports = function (app) {
                 );
             });
 
-            return res.ok({
+            return {
                 bdocUri: getBdocURL({
                     userId: userId,
                     topicId: topicId,
                     voteId: voteId,
                     type: 'user'
                 })
-            });
+            };
         } catch (e) {
+            if (e.isDomainError) {
+                throw e;
+            }
             if (e.name === 'ValidationError') {
-                return res.badRequest(e.message, 32);
+                throw DomainError.badRequest(e.message, 32);
             }
             switch (e.message) {
                 case 'Personal ID already connected to another user account.':
-                    return res.badRequest(e.message, 30)
+                    throw DomainError.badRequest(e.message, 30);
                 case 'User account already connected to another PID.':
-                    return res.badRequest(e.message, 31);
+                    throw DomainError.badRequest(e.message, 31);
             }
-            return next(e);
+            throw e;
         }
     };
 
-    const handleTopicVoteStatus = async function (req, res, next) {
-        const topicId = req.params.topicId;
-        const voteId = req.params.voteId;
-
-        const token = req.query.token;
-        const timeoutMs = req.query.timeoutMs || 5000;
-
+    const handleTopicVoteStatus = async function ({ topicId, voteId, token, timeoutMs = 5000, authenticatedUserId, activityContext }) {
         if (!token) {
-            logger.warn('Missing required parameter "token"', req.ip, req.path);
+            logger.warn('Missing required parameter "token"', activityContext?.ip, activityContext?.path);
 
-            return res.badRequest('Missing required parameter "token"');
+            throw DomainError.badRequest('Missing required parameter "token"');
         }
 
         let tokenData;
@@ -693,32 +678,33 @@ module.exports = function (app) {
             idSignFlowData = cryptoLib.decrypt(config.session.secret, tokenData.sessionDataEncrypted);
         } catch (err) {
             if (err.name === 'TokenExpiredError') {
-                logger.info('loginCheck - JWT token has expired', req.method, req.path, err);
+                logger.info('loginCheck - JWT token has expired', activityContext?.method, activityContext?.path, err);
 
-                return res.unauthorised('JWT token has expired');
+                throw DomainError.unauthorised('JWT token has expired');
             } else {
-                logger.warn('loginCheck - JWT error', req.method, req.path, err.message);
+                logger.warn('loginCheck - JWT error', activityContext?.method, activityContext?.path, err.message);
 
-                return res.unauthorised('Invalid JWT token');
+                throw DomainError.unauthorised('Invalid JWT token');
             }
         }
 
         if (!idSignFlowData || voteId !== idSignFlowData.voteId || (idSignFlowData.topicId && topicId !== idSignFlowData.topicId)) {
             logger.warn('Invalid token provider for vote status.', voteId, idSignFlowData?.voteId, topicId, idSignFlowData?.topicId);
 
-            return res.badRequest('Invalid token for the vote');
+            throw DomainError.badRequest('Invalid token for the vote');
         }
 
-        if (req.user && idSignFlowData.userId && req.user.userId !== idSignFlowData.userId) {
-            return res.forbidden('Invalid token for user');
+        if (authenticatedUserId && idSignFlowData.userId && authenticatedUserId !== idSignFlowData.userId) {
+            throw DomainError.forbidden('Invalid token for user');
         }
 
         const tv = await TopicVote.findOne({ where: { topicId: topicId, voteId: voteId } });
         if (!tv) {
-            return res.notFound();
+            throw DomainError.notFound();
         }
 
-        const userId = req.user ? req.user.userId : idSignFlowData.userId;
+        const userId = authenticatedUserId || idSignFlowData.userId;
+        const activityContextStr = activityContext ? (activityContext.method + ' ' + activityContext.path) : '';
         try {
             const statusStartMs = Date.now();
             let signedDocInfo;
@@ -729,13 +715,18 @@ module.exports = function (app) {
             }
 
             if (signedDocInfo && signedDocInfo.status === 'RUNNING') {
-                return res.ok('Signing in progress', 1);
+                return {
+                    status: 'RUNNING',
+                    isClosed: false,
+                    message: 'Signing in progress',
+                    statusCode: 1
+                };
             }
 
             const signDocMs = Date.now() - statusStartMs;
             const dbCommitStartMs = Date.now();
             await db.transaction(async function (t) {
-                await handleHardVotingFinalization(req, userId, topicId, voteId, idSignFlowData, req.method + ' ' + req.path, t);
+                await handleHardVotingFinalization(Boolean(authenticatedUserId), activityContext?.ip, userId, topicId, voteId, idSignFlowData, activityContextStr, t);
                 let connectionUserId = idSignFlowData.personalInfo.pid;
 
                 if (connectionUserId.indexOf('PNO') === -1) {
@@ -765,7 +756,7 @@ module.exports = function (app) {
                     }
                 );
 
-                if (!req.user) {
+                if (!authenticatedUserId) {
                     // When starting signing with Mobile-ID we have no full name, thus we need to fetch and update
                     await User
                         .update(
@@ -794,7 +785,7 @@ module.exports = function (app) {
             });
 
             const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);
-            const resBody = {
+            const data = {
                 bdocUri: getBdocURL({
                     userId: userId,
                     topicId: topicId,
@@ -803,13 +794,28 @@ module.exports = function (app) {
                 })
             };
             if (isClosed) {
-                return res.reload('Signing has been completed and vote is now closed', 2, resBody);
+                return {
+                    status: 'COMPLETED',
+                    isClosed: true,
+                    message: 'Signing has been completed and vote is now closed',
+                    statusCode: 2,
+                    data
+                };
             }
 
-            return res.ok('Signing has been completed', 2, resBody);
+            return {
+                status: 'COMPLETED',
+                isClosed: false,
+                message: 'Signing has been completed',
+                statusCode: 2,
+                data
+            };
         } catch (err) {
+            if (err.isDomainError) {
+                throw err;
+            }
             if (err.name === 'ValidationError') {
-                return res.badRequest(err.message, 32);
+                throw DomainError.badRequest(err.message, 32);
             }
             let statusCode;
             if (err.result && err.result.endResult) {
@@ -821,81 +827,77 @@ module.exports = function (app) {
             }
             switch (err.message) {
                 case 'Personal ID already connected to another user account.':
-                    return res.badRequest(err.message, 30);
+                    throw DomainError.badRequest(err.message, 30);
                 case 'User account already connected to another PID.':
-                    return res.badRequest(err.message, 31);
+                    throw DomainError.badRequest(err.message, 31);
             }
             switch (statusCode) {
                 case 'RUNNING':
-                    return res.ok('Signing in progress', 1);
+                    return {
+                        status: 'RUNNING',
+                        isClosed: false,
+                        message: 'Signing in progress',
+                        statusCode: 1
+                    };
                 case 'USER_CANCELLED':
-                    return res.badRequest('User has cancelled the signing process', 10);
+                    throw DomainError.badRequest('User has cancelled the signing process', 10);
                 case 'USER_REFUSED':
-                    return res.badRequest('User has cancelled the signing process', 10);
+                    throw DomainError.badRequest('User has cancelled the signing process', 10);
                 case 'SIGNATURE_HASH_MISMATCH':
-                    return res.badRequest('Signature is not valid', 12);
+                    throw DomainError.badRequest('Signature is not valid', 12);
                 case 'NOT_MID_CLIENT':
-                    return res.badRequest('Mobile-ID functionality of the phone is not yet ready', 13);
+                    throw DomainError.badRequest('Mobile-ID functionality of the phone is not yet ready', 13);
                 case 'PHONE_ABSENT':
-                    return res.badRequest('Delivery of the message was not successful, mobile phone is probably switched off or out of coverage;', 14);
+                    throw DomainError.badRequest('Delivery of the message was not successful, mobile phone is probably switched off or out of coverage;', 14);
                 case 'DELIVERY_ERROR':
-                    return res.badRequest('Other error when sending message (phone is incapable of receiving the message, error in messaging server etc.)', 15);
+                    throw DomainError.badRequest('Other error when sending message (phone is incapable of receiving the message, error in messaging server etc.)', 15);
                 case 'SIM_ERROR':
-                    return res.badRequest('SIM application error.', 16);
+                    throw DomainError.badRequest('SIM application error.', 16);
                 case 'TIMEOUT':
                     logger.error('There was a timeout, i.e. end user did not confirm or refuse the operation within maximum time frame allowed (can change, around two minutes).', statusCode);
-                    return res.badRequest('There was a timeout, i.e. end user did not confirm or refuse the operation within maximum time frame allowed (can change, around two minutes).', 10);
+                    throw DomainError.badRequest('There was a timeout, i.e. end user did not confirm or refuse the operation within maximum time frame allowed (can change, around two minutes).', 10);
                 default:
                     logger.error('Unknown status code when trying to sign with mobile', statusCode, err);
-                    return next(err);
+                    throw err;
             }
         }
     };
 
 
-    const handleTopicVoteSoft = async function (vote, req, res, next) {
-        try {
-            const voteId = vote.id;
-            const userId = req.user.userId;
-            const topicId = req.params.topicId;
-            const voteOptions = [...new Map(req.body.options.map(item =>
-                [item['optionId'], item])).values()];
+    const handleTopicVoteSoft = async function (vote, { topicId, userId, options, activityContext }) {
+        const voteId = vote.id;
+        const rawOptions = Array.isArray(options) ? options : [];
+        const voteOptions = [...new Map(rawOptions.map(item =>
+            [item['optionId'], item])).values()];
+        const activityContextStr = activityContext ? (activityContext.method + ' ' + activityContext.path) : '';
 
-            await db
-                .transaction(async function (t) {
-                    // Store vote options
-                    await topicService().addUserAsMember(userId, topicId, t);
+        await db
+            .transaction(async function (t) {
+                // Store vote options
+                await topicService().addUserAsMember(userId, topicId, t);
 
-                    const optionGroupId = util.randomString(8);
+                const optionGroupId = util.randomString(8);
 
-                    voteOptions.forEach((o) => {
-                        o.voteId = voteId;
-                        o.userId = userId;
-                        o.optionGroupId = optionGroupId;
-                    });
-
-                    await handleVoteLists(req, userId, topicId, voteId, voteOptions, req.method + ' ' + req.path, t);
-                    t.afterCommit(async () => {
-                        const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);
-                        if (isClosed) {
-                            return res.reload();
-                        }
-
-                        return res.ok();
-                    });
+                voteOptions.forEach((o) => {
+                    o.voteId = voteId;
+                    o.userId = userId;
+                    o.optionGroupId = optionGroupId;
                 });
-        } catch (err) {
-            return next(err);
-        }
+
+                await handleVoteLists(activityContext?.ip, userId, topicId, voteId, voteOptions, activityContextStr, t);
+            });
+
+        const isClosed = await _handleVoteAutoCloseConditions(voteId, topicId, userId);
+
+        return { isClosed };
     };
 
-    const handleTopicVotePreconditions = async function (req, res) {
-        const topicId = req.params.topicId;
-        const voteId = req.params.voteId;
-
-        let voteOptions = [...new Map(req.body.options.map(item =>
+    const handleTopicVotePreconditions = async function ({ topicId, voteId, options }) {
+        const rawOptions = Array.isArray(options) ? options : [];
+        const voteOptions = [...new Map(rawOptions.map(item =>
             [item['optionId'], item])).values()];
         let isSingelOption = false;
+        let normalizedOptions = voteOptions;
 
         const vote = await Vote
             .findOne({
@@ -914,18 +916,15 @@ module.exports = function (app) {
             });
 
         if (!vote) {
-            res.notFound();
-            return null;
+            throw DomainError.notFound();
         }
 
         if (vote.endsAt && new Date() > vote.endsAt) {
-            res.badRequest('The Vote has ended.');
-            return null;
+            throw DomainError.badRequest('The Vote has ended.');
         }
 
         if (!vote.VoteOptions.length) {
-            res.badRequest('Invalid option');
-            return null;
+            throw DomainError.badRequest('Invalid option');
         }
         const singleOptions = vote.VoteOptions.filter((option) => {
             const optVal = option.value.toLowerCase();
@@ -938,19 +937,21 @@ module.exports = function (app) {
 
                 if (isOption) {
                     isSingelOption = true;
-                    req.body.options = [{ optionId: isOption.id }];
+                    normalizedOptions = [{ optionId: isOption.id }];
                 }
             }
         }
 
         if (!isSingelOption && (!voteOptions || !Array.isArray(voteOptions) || voteOptions.length > vote.maxChoices || voteOptions.length < vote.minChoices)) {
-            res.badRequest('The options must be an array of minimum :minChoices and maximum :maxChoices options.'
+            throw DomainError.badRequest('The options must be an array of minimum :minChoices and maximum :maxChoices options.'
                 .replace(':minChoices', vote.minChoices)
                 .replace(':maxChoices', vote.maxChoices));
-            return null;
         }
 
-        return vote;
+        return {
+            vote,
+            options: normalizedOptions
+        };
     };
 
     const _handleVoteAutoCloseConditions = async (voteId, topicId, userId) => {
@@ -986,7 +987,7 @@ module.exports = function (app) {
         }
     };
 
-    const handleVoteLists = async (req, userId, topicId, voteId, voteOptions, context, transaction) => {
+    const handleVoteLists = async (ip, userId, topicId, voteId, voteOptions, context, transaction) => {
         await VoteList.destroy({
             where: {
                 voteId,
@@ -1021,7 +1022,7 @@ module.exports = function (app) {
         });
         const actor = {
             type: 'User',
-            ip: req.ip
+            ip: ip
         };
         if (userId) {
             actor.id = userId;
@@ -1157,24 +1158,15 @@ module.exports = function (app) {
                         ORDER BY "byUserId", depth DESC
                     ),
                     vote_groups("voteId", "userId", "optionGroupId", "updatedAt") AS (
-                        SELECT DISTINCT ON (vl."userId") vl."voteId", vl."userId", vli."optionGroupId", vl."updatedAt"
-                        FROM (
-                            SELECT DISTINCT ON (vl."userHash", MAX(vl."updatedAt"))
-                            vl."userId",
+                        SELECT DISTINCT ON (vl."userId")
                             vl."voteId",
-                            MAX(vl."updatedAt") as "updatedAt"
-                            FROM "VoteLists" vl
-                            WHERE vl."voteId" = :voteId
-                            AND vl."deletedAt" IS NULL
-                            GROUP BY vl."userHash", vl."userId", vl."voteId"
-                            ORDER BY MAX(vl."updatedAt") DESC
-                        ) vl
-                        JOIN "VoteLists" vli
-                        ON
-                            vli."userId" = vl."userId"
-                            AND vl."voteId" = vli."voteId"
-                            AND vli."updatedAt" = vl."updatedAt"
+                            vl."userId",
+                            vl."optionGroupId",
+                            vl."updatedAt"
+                        FROM "VoteLists" vl
                         WHERE vl."voteId" = :voteId
+                        AND vl."deletedAt" IS NULL
+                        ORDER BY vl."userId", vl."updatedAt" DESC
                     ),
                     votes("voteId", "userId", "optionId", "optionGroupId") AS (
                         SELECT
@@ -1333,23 +1325,15 @@ module.exports = function (app) {
                         CREATE OR REPLACE FUNCTION pg_temp.vote_groups(uuid)
                             RETURNS TABLE ("voteId" uuid, "userId" uuid, "optionGroupId" character varying , "updatedAt" timestamp with time zone)
                             AS $$
-                            SELECT DISTINCT ON (vl."userId") vl."voteId", vl."userId", vli."optionGroupId", vl."updatedAt"
-                            FROM (
-                                SELECT DISTINCT ON (vl."userHash", MAX(vl."updatedAt"))
-                                    vl."userId",
-                                    vl."voteId",
-                                    MAX(vl."updatedAt") as "updatedAt"
-                                FROM "VoteLists" vl
-                                WHERE vl."voteId" = $1
-                                    AND vl."deletedAt" IS NULL
-                                GROUP BY vl."userHash", vl."userId", vl."voteId"
-                                ORDER BY MAX(vl."updatedAt") DESC
-                            ) vl
-                            JOIN "VoteLists" vli
-                            ON
-                                vli."userId" = vl."userId"
-                                AND vl."voteId" = vli."voteId"
-                                AND vli."updatedAt" = vl."updatedAt"
+                            SELECT DISTINCT ON (vl."userId")
+                                vl."voteId",
+                                vl."userId",
+                                vl."optionGroupId",
+                                vl."updatedAt"
+                            FROM "VoteLists" vl
+                            WHERE vl."voteId" = $1
+                                AND vl."deletedAt" IS NULL
+                            ORDER BY vl."userId", vl."updatedAt" DESC
                               ; $$
                             LANGUAGE SQL;
                         CREATE OR REPLACE FUNCTION pg_temp.votes(uuid)
