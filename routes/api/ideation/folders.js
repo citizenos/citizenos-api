@@ -2,13 +2,6 @@
 
 module.exports = function (app) {
     const loginCheck = app.get('middleware.loginCheck');
-    const models = app.get('models');
-    const db = models.sequelize;
-
-    const Ideation = models.Ideation;
-    const Idea = models.Idea;
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
 
     const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
@@ -16,7 +9,7 @@ module.exports = function (app) {
     /**
      * Create a folder
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null), async (req, res, next) => {
         try {
             const data = { name: req.body.name, description: req.body.description };
             const folder = await ideationService.createFolder(req.params.ideationId, req.params.topicId, data, req.user.userId || req.user.id, {
@@ -42,7 +35,7 @@ module.exports = function (app) {
         }
     }
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
             if (!ideation) return res.notFound();
@@ -54,10 +47,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/folders', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
-            if (!topic || !topic.Ideations?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const ideation = await ideationService.verifyPublicTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) {
                 return res.notFound();
             }
             return _readIdeationFolders(req, res, next);
@@ -69,7 +60,7 @@ module.exports = function (app) {
     /**
      * Read a folder
      */
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const folder = await ideationService.getFolderById(req.params.folderId, req.params.ideationId, req.params.topicId);
             if (!folder) return res.notFound();
@@ -88,7 +79,7 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/folders/:folderId', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
+            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: topicService.VISIBILITY.public } });
             if (!topic) return res.notFound();
 
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
@@ -108,7 +99,7 @@ module.exports = function (app) {
         }
     });
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const folder = await ideationService.verifyFolderInTopic(req.params.topicId, req.params.ideationId, req.params.folderId);
             if (!folder) return res.notFound();
@@ -122,7 +113,7 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
+            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: topicService.VISIBILITY.public } });
             if (!topic) return res.notFound();
 
             const folder = await ideationService.verifyFolderInTopic(req.params.topicId, req.params.ideationId, req.params.folderId);
@@ -138,7 +129,7 @@ module.exports = function (app) {
     /**
      * Add ideas to folder
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, false), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.edit, false), async (req, res, next) => {
         try {
             let ideas = req.body;
             if (!Array.isArray(ideas)) ideas = [ideas];
@@ -158,7 +149,7 @@ module.exports = function (app) {
     /**
      * Delete Idea from folder
      */
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async (req, res, next) => {
         try {
             await ideationService.deleteIdeaFromFolder(req.params.ideaId, req.params.folderId, req.params.topicId, req.user.userId || req.user.id, {
                 ip: req.ip,
@@ -173,7 +164,7 @@ module.exports = function (app) {
     /**
      * Update a folder
      */
-    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null), async (req, res, next) => {
+    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null), async (req, res, next) => {
         try {
             const data = {};
             ['name', 'description'].forEach((field) => {
@@ -194,7 +185,7 @@ module.exports = function (app) {
     /**
      * Delete a folder
      */
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/folders/:folderId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async (req, res, next) => {
         try {
             await ideationService.deleteFolder(req.params.folderId, req.params.ideationId, req.params.topicId, req.user.userId || req.user.id, {
                 ip: req.ip,
@@ -209,7 +200,7 @@ module.exports = function (app) {
     /**
      * List folders an idea belongs to
      */
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/folders', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/folders', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
             if (!idea) return res.notFound();
@@ -221,10 +212,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/folders', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId }, include: [{ model: Idea, where: { id: req.params.ideaId }, paranoid: false }] }]
-            });
-            if (!topic || !topic.Ideations?.length || !topic.Ideations[0].Ideas?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const idea = await ideationService.verifyPublicIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId, { paranoidIdea: false });
+            if (!idea) {
                 return res.notFound();
             }
             return _readIdeationFolders(req, res, next);
@@ -236,25 +225,16 @@ module.exports = function (app) {
     /**
      * Add idea to multiple folders
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/folders', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, false), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/folders', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.edit, false), async (req, res, next) => {
         try {
             let folders = req.body;
             if (!Array.isArray(folders)) folders = [folders];
             const folderIds = folders.map((f) => f.id || f.folderId);
             const userId = req.user.userId || req.user.id;
 
-            const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
-            if (!idea) {
-                return res.notFound();
-            }
-
-            await db.transaction(async (t) => {
-                for (const folderId of folderIds) {
-                    await ideationService.addIdeasToFolder(folderId, req.params.ideationId, req.params.topicId, [req.params.ideaId], userId, {
-                        ip: req.ip,
-                        path: req.method + ' ' + req.path
-                    }, t);
-                }
+            await ideationService.addIdeaToFolders(req.params.ideaId, req.params.ideationId, req.params.topicId, folderIds, userId, {
+                ip: req.ip,
+                path: req.method + ' ' + req.path
             });
 
             return res.created();

@@ -1,6 +1,12 @@
 'use strict';
 
 const _ = require('lodash');
+const createTopicMembersService = require('../src/domains/topic/services/topicMembers.service');
+const createTopicInvitesService = require('../src/domains/topic/services/topicInvites.service');
+const createTopicAttachmentsService = require('../src/domains/topic/services/topicAttachments.service');
+const createTopicPreferencesService = require('../src/domains/topic/services/topicPreferences.service');
+const createTopicReportsService = require('../src/domains/topic/services/topicReports.service');
+const createTopicEventsService = require('../src/domains/topic/services/topicEvents.service');
 
 module.exports = function (app) {
     try {
@@ -2161,12 +2167,79 @@ module.exports = function (app) {
             };
         };
 
+        const createWithMeta = async (data, userId, partner, activityContext) => {
+            const topic = await create(data, userId, activityContext);
+
+            const user = await User.findOne({
+                where: {
+                    id: userId
+                },
+                attributes: ['id', 'name', 'language']
+            });
+
+            const authors = await User.findAll({
+                where: {
+                    id: topic.authorIds
+                },
+                attributes: ['id', 'name'],
+                raw: true
+            });
+
+            const resObject = topic.toJSON();
+            resObject.authors = authors;
+            resObject.padUrl = cosEtherpad.getUserAccessUrl(topic, user.id, user.name, user.language, partner);
+            resObject.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
+
+            resObject.sourcePartnerId = partner ? partner.id : null;
+            resObject.favourite = false;
+            resObject.permission = {
+                level: TopicMemberUser.LEVELS.admin
+            };
+
+            const topicJoin = await TopicJoin.findOne({ where: { topicId: topic.id } });
+            resObject.join = topicJoin.toJSON();
+
+            return resObject;
+        };
+
+        const findByPartnerObjectId = async (partnerId, sourcePartnerObjectId) => {
+            const topic = await Topic.findOne({
+                where: {
+                    sourcePartnerId: partnerId,
+                    sourcePartnerObjectId: sourcePartnerObjectId
+                }
+            });
+
+            if (!topic) {
+                return null;
+            }
+
+            return {
+                id: topic.id,
+                sourcePartnerObjectId: topic.sourcePartnerObjectId
+            };
+        };
+
+        const topicMembersService = createTopicMembersService(app, { getById });
+        const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
+        const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
+        const topicPreferencesService = createTopicPreferencesService(app, { getById, addUserAsMember });
+        const topicReportsService = createTopicReportsService(app, { getById });
+        const topicEventsService = createTopicEventsService(app);
+
         return {
+            LEVELS: TopicMemberUser.LEVELS,
+            GROUP_LEVELS: TopicMemberGroup.LEVELS,
+            JOIN_LEVELS: TopicJoin.LEVELS,
+            STATUSES: Topic.STATUSES,
+            VISIBILITY: Topic.VISIBILITY,
             getById,
             getWithMembers,
             getWithVote,
             getWithIdeation,
             create,
+            createWithMeta,
+            findByPartnerObjectId,
             update,
             destroy,
             syncTopicAuthors,
@@ -2185,7 +2258,13 @@ module.exports = function (app) {
             hasVisibility,
             isModerator,
             hasPermissionModerator,
-            _hasPermission
+            _hasPermission,
+            ...topicMembersService,
+            ...topicInvitesService,
+            ...topicAttachmentsService,
+            ...topicPreferencesService,
+            ...topicReportsService,
+            ...topicEventsService
         };
     } catch (err) {
         console.error('Error initializing TopicService:', err);

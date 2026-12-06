@@ -1,56 +1,40 @@
 'use strict';
 
 module.exports = function (app) {
-    var models = app.get('models');
-
-    var Topic = models.Topic;
-    var Partner = models.Partner;
+    const authService = app.get('authService');
+    const topicService = app.get('topicService');
 
     /**
      * Get Partner info
      */
-    app.get('/api/partners/:partnerId', function (req, res, next) {
-        Partner
-            .findOne({
-                where: {
-                    id: req.params.partnerId
-                }
-            })
-            .then(function (partner) {
-                if (partner) {
-                    return res.ok(partner.toJSON());
-                } else {
-                    return res.notFound();
-                }
-            })
-            .catch(next);
+    app.get('/api/partners/:partnerId', async function (req, res, next) {
+        try {
+            const partner = await authService.getPartnerById(req.params.partnerId);
+            if (!partner) {
+                return res.notFound();
+            }
+
+            return res.ok(partner.toJSON());
+        } catch (err) {
+            return next(err);
+        }
     });
+
     /**
      * Get Partner Topic mapping
      *
      * Enables Partner to map its object id to CitizenOS topic
      */
-    app.get('/api/partners/:partnerId/topics/:sourcePartnerObjectId', function (req, res, next) {
-        var partnerId = req.params.partnerId;
-        var sourcePartnerObjectId = req.params.sourcePartnerObjectId;
+    app.get('/api/partners/:partnerId/topics/:sourcePartnerObjectId', async function (req, res, next) {
+        try {
+            const mapping = await topicService.findByPartnerObjectId(req.params.partnerId, req.params.sourcePartnerObjectId);
+            if (!mapping) {
+                return res.notFound();
+            }
 
-        Topic
-            .findOne({
-                where: {
-                    sourcePartnerId: partnerId,
-                    sourcePartnerObjectId: sourcePartnerObjectId
-                }
-            })
-            .then(function (topic) {
-                if (!topic) {
-                    return res.notFound();
-                }
-
-                return res.ok({
-                    id: topic.id,
-                    sourcePartnerObjectId: topic.sourcePartnerObjectId
-                });
-            })
-            .catch(next);
+            return res.ok(mapping);
+        } catch (err) {
+            return next(err);
+        }
     });
 };

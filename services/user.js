@@ -28,6 +28,7 @@ module.exports = function (app) {
     const Op = db.Sequelize.Op;
 
     return {
+        CONNECTION_IDS: UserConnection.CONNECTION_IDS,
         async uploadImage(req, user) {
             let imageUrl;
             try {

@@ -8,12 +8,9 @@
  */
 
 module.exports = function (app) {
-    const models = app.get('models');
     const config = app.get('config');
     const urlLib = app.get('urlLib');
-    const db = models.Sequelize;
-    const User = models.User;
-    const UserConnection = models.UserConnection;
+    const authService = app.get('authService');
 
     /**
      * View the invite
@@ -36,20 +33,12 @@ module.exports = function (app) {
         let userLoggedIn = null;
 
         const userByEmail = email
-            ? await User.findOne({
-                where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
-                include: [UserConnection]
-            })
+            ? await authService.findUserByEmail(email, { includeConnections: true })
             : null;
 
         // There is a User logged in?
         if (req.user && req.user.userId) { // TODO: Move the check to some library
-            userLoggedIn = await User
-                .findOne({
-                    where: {
-                        id: req.user.userId
-                    }
-                });
+            userLoggedIn = await authService.findUserById(req.user.userId);
         }
 
         if (userLoggedIn && email && userLoggedIn.email !== email.toLowerCase()) {
@@ -67,14 +56,14 @@ module.exports = function (app) {
         let objectUrl = null;
 
         if (topicId) {
-            objectUrl = urlLib.getFe('/topics/:topicId', {topicId: topicId});
+            objectUrl = urlLib.getFe('/topics/:topicId', { topicId: topicId });
         } else if (groupId) {
-            objectUrl = urlLib.getFe('/my/groups/:groupId', {groupId: groupId});
+            objectUrl = urlLib.getFe('/my/groups/:groupId', { groupId: groupId });
         }
 
         // User does not exist or was created via invite and the signup has not been completed.
-        if (!userByEmail || (!userByEmail.password && userByEmail.source === User.SOURCES.citizenos && !userByEmail.UserConnections.length)) {
-            const redirectUrl = urlLib.getFe('/account/login', null, {email: email, redirectSuccess: objectUrl || ''});
+        if (!userByEmail || authService.isPendingInviteUser(userByEmail)) {
+            const redirectUrl = urlLib.getFe('/account/login', null, { email: email, redirectSuccess: objectUrl || '' });
 
             return res.redirect(302, redirectUrl);
         }

@@ -7,46 +7,18 @@
  */
 
 module.exports = function (app) {
-
-    const db = app.get('models').sequelize;
+    const statsQuery = app.get('statsQuery');
     const logger = app.get('logger');
 
     app.get('/api/stats', async function (req, res, next) {
         logger.info(`REQIP: ${req.ip}`);
 
         try {
-            const [results] = await db
-                .query(
-                    `
-                    SELECT
-                    (
-                        SELECT COUNT(*) FROM "Topics" WHERE title IS NOT NULL
-                    ) AS "topicsCreated",
-                    (
-                        SELECT COUNT(*) FROM "VoteLists"
-                    ) AS "votesCast",
-                    (
-                        SELECT COUNT(*) FROM "Ideas"
-                    ) AS "ideasProposed",
-                    (
-                        SELECT COUNT(*) FROM "Groups"
-                    ) AS "groupsCreated",
-                    (
-                        SELECT COUNT(*) FROM "Users"
-                    ) AS "usersCreated"
-                    ; `,
-                    {
-                        type: db.QueryTypes.SELECT,
-                        raw: true,
-                        nest: true
-                    }
-                );
+            const results = await statsQuery.getPlatformStats();
 
             return res.ok(results);
         } catch (err) {
             return next(err);
         }
-
     });
 };
-
