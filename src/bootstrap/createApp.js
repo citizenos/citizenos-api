@@ -258,6 +258,9 @@ const accessService = require('../domains/access')(app);
 container.register('accessService', accessService);
 container.register('permissionsService', accessService);
 
+const eventBus = require('./eventBus')(app);
+container.register('eventBus', eventBus);
+
 app.set('notifications', notifications(app));
 app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
@@ -266,50 +269,17 @@ app.set('cosEtherpad', require('../../libs/cosEtherpad')(app));
 app.set('cosJwt', require('../../libs/cosJwt')(app));
 app.set('cosUpload', require('../../libs/cosUpload')(app));
 app.set('ssrf', require('../../libs/ssrf'));
-app.set('certTrust', require('../../libs/certTrust')(app));
-app.set('webEid', require('../../libs/webEid')(app));
+app.set('cryptoLib', require('../../libs/crypto'));
 
-//Config smartId
-if (config.services?.smartId) {
-    // Workaround for smart-id-rest@2.0.1 where createHash() hashes '' when called without input (fixed challengeID 7974)
-    const smartIdUtils = require('smart-id-rest/dist/utils');
-    if (smartIdUtils && typeof smartIdUtils.createHash === 'function' && !smartIdUtils.createHash.__cosPatched) {
-        const origCreateHash = smartIdUtils.createHash;
-        const patchedCreateHash = function (input, hashType = 'sha256') {
-            const hasInput = input !== undefined && input !== null && String(input).length > 0;
-            const effectiveInput = hasInput
-                ? input
-                : app.get('crypto').randomBytes(32).toString('hex');
-            return origCreateHash(effectiveInput, hashType);
-        };
-        patchedCreateHash.__cosPatched = true;
-        smartIdUtils.createHash = patchedCreateHash;
-    }
-
-    const smartId = require('smart-id-rest')();
-    smartId.init({
-        hostname: config.services.smartId.hostname,
-        apiPath: config.services.smartId.apiPath,
-        authorizeToken: config.services.smartId.authorizeToken,
-        relyingPartyUUID: config.services.smartId.relyingPartyUUID,
-        replyingPartyName: config.services.smartId.replyingPartyName,
-        issuers: config.services.signature.certificates.issuers
-    });
-
-    app.set('smartId', smartId);
+const eid = require('../shared/eid')(app);
+container.register('eid', eid);
+container.register('certTrust', eid.certTrust);
+container.register('webEid', eid.webEid);
+if (eid.smartId) {
+    container.register('smartId', eid.smartId);
 }
-//Config mobiilId
-if (config.services?.mobileId) {
-    const mobileId = require('mobiil-id-rest')();
-    mobileId.init({
-        hostname: config.services.mobileId.hostname,
-        apiPath: config.services.mobileId.apiPath,
-        authorizeToken: config.services.mobileId.authorizeToken,
-        relyingPartyUUID: config.services.mobileId.relyingPartyUUID,
-        replyingPartyName: config.services.mobileId.replyingPartyName,
-        issuers: config.services.signature.certificates.issuers
-    });
-    app.set('mobileId', mobileId);
+if (eid.mobileId) {
+    container.register('mobileId', eid.mobileId);
 }
 app.set('cosSignature', require('../../libs/cosSignature')(app));
 
@@ -320,7 +290,6 @@ config.email.layout = config.email.layout || path.join(EMAIL_TEMPLATE_ROOT, 'lay
 app.set('emailClient', require('../../libs/campaign/emailClient')(config.email));
 app.set('email', require('../../libs/email')(app));
 
-app.set('cryptoLib', require('../../libs/crypto'));
 // Authentication with Passport - http://passportjs.org/guide/
 const passport = require('passport');
 app.set('passport', passport);
@@ -369,9 +338,18 @@ const cosApiKey = config.api.key;
 if (!cosApiKey) {
     throw new Error('Invalid configuration! Missing required value for "api.key". Must be something unique.');
 }
-//const sessionConfig = JSON.parse(JSON.stringify(config.session));
-const sessionConfig = Object.assign({}, config.session);
-sessionConfig.name = 'sessionID';
+const buildSessionConfig = function (baseSessionConfig) {
+    const cfg = Object.assign({}, baseSessionConfig);
+    cfg.name = 'sessionID';
+    cfg.cookie = Object.assign({}, baseSessionConfig.cookie, {
+        secure: baseSessionConfig.cookie?.secure === true ? true : 'auto'
+    });
+
+    return cfg;
+};
+app.set('buildSessionConfig', buildSessionConfig);
+
+const sessionConfig = buildSessionConfig(config.session);
 if (app.get('env') === 'production' && !sessionConfig.store) {
     logger.warn('express-session is using MemoryStore in production; configure rateLimit.storageType="redis" to use RedisStore.');
 }
