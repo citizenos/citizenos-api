@@ -410,6 +410,9 @@ container.register('authHelpers', container.get('authService'));
 const groupTopicsQuery = require('../queries/groupTopics.query')(app);
 container.register('groupTopicsQuery', groupTopicsQuery);
 
+const statsQuery = require('../queries/stats.query')(app);
+container.register('statsQuery', statsQuery);
+
 // Load all API routes
 const routesApi = path.join(APP_ROOT, 'routes/api') + '/';
 fs.readdirSync(routesApi).forEach(function (file) {

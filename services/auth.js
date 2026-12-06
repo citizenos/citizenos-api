@@ -24,6 +24,7 @@ module.exports = function (app) {
     const TokenRevocation = models.TokenRevocation;
     const TopicInviteUser = models.TopicInviteUser;
     const GroupInviteUser = models.GroupInviteUser;
+    const Partner = models.Partner;
 
     const COOKIE_NAME_OPENID_AUTH_STATE = 'cos.authStateOpenId';
     const COOKIE_NAME_COS_AUTH_STATE = 'cos.authState';
@@ -460,6 +461,14 @@ module.exports = function (app) {
         }
     };
 
+    const getPartnerById = async function (partnerId) {
+        return await Partner.findOne({
+            where: {
+                id: partnerId
+            }
+        });
+    };
+
     const getAuthReqStatus = (...args) => getEid().getAuthReqStatus(...args);
     const getIdCardCert = (...args) => getEid().getIdCardCert(...args);
     const getIdCardCertStatus = (...args) => getEid().getIdCardCertStatus(...args);
@@ -481,6 +490,7 @@ module.exports = function (app) {
         issuePasswordResetCode,
         validateAndConsumeResetCode,
         getUserByPersonalId,
+        getPartnerById,
         getAuthReqStatus,
         getIdCardCert,
         getIdCardCertStatus

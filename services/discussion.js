@@ -1,5 +1,7 @@
 'use strict';
 
+const DomainError = require('../src/shared/utils/DomainError');
+
 module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
@@ -144,11 +146,83 @@ module.exports = function (app) {
         await discussionInstance.destroy({ transaction: t });
     };
 
+    const createInTransaction = async function (data, topicId, actor) {
+        const discussion = await db.transaction(async (t) => {
+            return await create(data, topicId, actor, t);
+        });
+        const result = discussion.toJSON();
+        result.topicId = topicId;
+
+        return result;
+    };
+
+    const verifyVisibleDiscussion = async function (topicId, discussionId) {
+        const discussion = await Discussion.findOne({
+            where: { id: discussionId },
+            include: [{
+                model: Topic,
+                where: { id: topicId },
+                attributes: ['visibility']
+            }]
+        });
+
+        return Boolean(discussion && discussion.Topics[0].visibility !== Topic.VISIBILITY.private);
+    };
+
+    const verifyTopicDiscussion = async function (topicId, discussionId) {
+        const discussion = await Discussion.findOne({
+            where: { id: discussionId },
+            include: [{
+                model: Topic,
+                where: { id: topicId },
+                required: true,
+                attributes: ['id']
+            }]
+        });
+
+        return Boolean(discussion);
+    };
+
+    const updateByTopic = async function (topicId, discussionId, body, actor) {
+        const topic = await Topic.findOne({
+            where: { id: topicId },
+            include: [{ model: Discussion, where: { id: discussionId } }]
+        });
+        if (!topic?.Discussions?.length) {
+            throw DomainError.notFound();
+        }
+
+        await db.transaction(async (t) => {
+            await update(topic.Discussions[0], topic, ['deadline', 'question'], body, actor, t);
+        });
+
+        return await getById(discussionId);
+    };
+
+    const deleteByTopic = async function (topicId, discussionId, actor) {
+        const discussion = await Discussion.findOne({
+            where: { id: discussionId },
+            include: [{ model: Topic, where: { id: topicId } }]
+        });
+        if (!discussion) {
+            throw DomainError.notFound();
+        }
+
+        await db.transaction(async (t) => {
+            await remove(discussion, actor, t);
+        });
+    };
+
     return {
         getById,
         getParticipants,
         create,
+        createInTransaction,
+        verifyVisibleDiscussion,
+        verifyTopicDiscussion,
         update,
-        remove
+        updateByTopic,
+        remove,
+        deleteByTopic
     };
 };

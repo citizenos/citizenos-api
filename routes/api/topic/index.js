@@ -2,8 +2,6 @@
 
 module.exports = function (app) {
     const logger = app.get('logger');
-    const models = app.get('models');
-    const urlLib = app.get('urlLib');
     const cosEtherpad = app.get('cosEtherpad');
     const CosHtmlToDocx = app.get('cosHtmlToDocx');
     const fsExtra = app.get('fsExtra');
@@ -17,11 +15,6 @@ module.exports = function (app) {
 
     const cosUpload = app.get('cosUpload');
 
-    const User = models.User;
-    const Topic = models.Topic;
-    const TopicMemberUser = models.TopicMemberUser;
-    const TopicJoin = models.TopicJoin;
-
     const topicService = app.get('topicService');
 
     /**
@@ -31,8 +24,8 @@ module.exports = function (app) {
         try {
             const data = {
                 title: req.body.title,
-                visibility: req.body.visibility || Topic.VISIBILITY.private,
-                status: req.body.status || Topic.STATUSES.draft,
+                visibility: req.body.visibility || topicService.VISIBILITY.private,
+                status: req.body.status || topicService.STATUSES.draft,
                 categories: req.body.categories,
                 imageUrl: req.body.imageUrl,
                 hashtag: req.body.hashtag,
@@ -51,36 +44,7 @@ module.exports = function (app) {
                 path: req.method + ' ' + req.path
             };
 
-            const topic = await topicService.create(data, req.user.userId, activityContext);
-
-            const user = await User.findOne({
-                where: {
-                    id: req.user.userId
-                },
-                attributes: ['id', 'name', 'language']
-            });
-
-            const authors = await User.findAll({
-                where: {
-                    id: topic.authorIds
-                },
-                attributes: ['id', 'name'],
-                raw: true
-            });
-
-            const resObject = topic.toJSON();
-            resObject.authors = authors;
-            resObject.padUrl = cosEtherpad.getUserAccessUrl(topic, user.id, user.name, user.language, req.locals.partner);
-            resObject.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
-
-            resObject.sourcePartnerId = req.locals.partner ? req.locals.partner.id : null;
-            resObject.favourite = false;
-            resObject.permission = {
-                level: TopicMemberUser.LEVELS.admin
-            };
-
-            const topicJoin = await TopicJoin.findOne({ where: { topicId: topic.id } });
-            resObject.join = topicJoin.toJSON();
+            const resObject = await topicService.createWithMeta(data, req.user.userId, req.locals.partner, activityContext);
 
             return res.created(resObject);
         } catch (err) {
@@ -91,7 +55,7 @@ module.exports = function (app) {
     /**
      * Duplicate a Topic
      */
-    app.post('/api/users/:userId/topics/:topicId/duplicate', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.admin), async function (req, res, next) {
+    app.post('/api/users/:userId/topics/:topicId/duplicate', loginCheck(['partner']), partnerParser, topicService.hasPermission(topicService.LEVELS.admin), async function (req, res, next) {
         try {
             const resObject = await topicService.duplicateTopic(
                 req.params.topicId,
@@ -128,7 +92,7 @@ module.exports = function (app) {
     /**
      * Read a Topic
      */
-    app.get('/api/users/:userId/topics/:topicId', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.read, true), topicService.isModerator(), async function (req, res, next) {
+    app.get('/api/users/:userId/topics/:topicId', loginCheck(['partner']), partnerParser, topicService.hasPermission(topicService.LEVELS.read, true), topicService.isModerator(), async function (req, res, next) {
         try {
             const include = req.query.include;
             const topicId = req.params.topicId;
@@ -157,7 +121,7 @@ module.exports = function (app) {
         }
     });
 
-    app.get('/api/users/self/topics/:topicId/description', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.edit, true), async (req, res, next) => {
+    app.get('/api/users/self/topics/:topicId/description', loginCheck(['partner']), partnerParser, topicService.hasPermission(topicService.LEVELS.edit, true), async (req, res, next) => {
         try {
             const topicId = req.params.topicId;
             const rev = req.query.rev;
@@ -173,7 +137,7 @@ module.exports = function (app) {
         }
     });
 
-    app.post('/api/users/self/topics/:topicId/revert', loginCheck(['partner']), partnerParser, topicService.hasPermission(TopicMemberUser.LEVELS.edit, false), async (req, res, next) => {
+    app.post('/api/users/self/topics/:topicId/revert', loginCheck(['partner']), partnerParser, topicService.hasPermission(topicService.LEVELS.edit, false), async (req, res, next) => {
         try {
             const topicId = req.params.topicId;
             const rev = req.body.rev;
@@ -215,12 +179,12 @@ module.exports = function (app) {
         const destinationDir = path.join(os.tmpdir(), `cos-docx-${topicId}-${Date.now()}`);
         try {
             const topic = await topicService.getById(topicId);
-            if (!topic || (requirePublic && (topic.visibility !== Topic.VISIBILITY.public || topic.status === Topic.STATUSES.draft))) {
+            if (!topic || (requirePublic && (topic.visibility !== topicService.VISIBILITY.public || topic.status === topicService.STATUSES.draft))) {
                 return res.notFound();
             }
 
             let descriptionHtml = topic.description;
-            if ([Topic.STATUSES.draft, Topic.STATUSES.inProgress, Topic.STATUSES.ideation].includes(topic.status)) {
+            if ([topicService.STATUSES.draft, topicService.STATUSES.inProgress, topicService.STATUSES.ideation].includes(topic.status)) {
                 try {
                     const synced = await cosEtherpad.syncTopicWithPad(topicId);
                     if (synced && cosEtherpad.hasVisibleHtmlContent(synced.description)) {
@@ -262,11 +226,11 @@ module.exports = function (app) {
         return _downloadTopicDocx(req, res, next, true);
     });
 
-    app.get('/api/users/:userId/topics/:topicId/download', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/download', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         return _downloadTopicDocx(req, res, next, false);
     });
 
-    app.get('/api/users/:userId/topics/:topicId/inlinecomments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/inlinecomments', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         const topicId = req.params.topicId;
         const user = req.user;
 
@@ -297,7 +261,7 @@ module.exports = function (app) {
         };
 
         const fieldsAllowedToUpdate = ['title', 'categories', 'endsAt', 'hashtag', 'imageUrl', 'contact', 'country', 'language', 'intro', 'sourcePartnerObjectId'];
-        if (req.locals.topic.permissions.level === TopicMemberUser.LEVELS.admin) {
+        if (req.locals.topic.permissions.level === topicService.LEVELS.admin) {
             fieldsAllowedToUpdate.push('visibility');
             fieldsAllowedToUpdate.push('status');
         }
@@ -315,7 +279,7 @@ module.exports = function (app) {
         await topicService.update(topicId, data, req.user.userId, activityContext);
     };
 
-    app.post('/api/users/:userId/topics/:topicId/upload', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
+    app.post('/api/users/:userId/topics/:topicId/upload', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.edit, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
         const topicId = req.params.topicId;
         const topic = await topicService.getById(topicId);
 
@@ -343,7 +307,7 @@ module.exports = function (app) {
     /**
      * Update Topic info
      */
-    app.put('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), async function (req, res, next) {
+    app.put('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.edit, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), async function (req, res, next) {
         try {
             await _topicUpdate(req);
 
@@ -353,7 +317,7 @@ module.exports = function (app) {
         }
     });
 
-    app.patch('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.edit, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), async function (req, res, next) {
+    app.patch('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.edit, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), async function (req, res, next) {
         try {
             await _topicUpdate(req);
 
@@ -368,10 +332,10 @@ module.exports = function (app) {
      *
      * @see https://github.com/citizenos/citizenos-fe/issues/311
      */
-    app.put('/api/users/:userId/topics/:topicId/join', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
+    app.put('/api/users/:userId/topics/:topicId/join', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
         const level = req.body.level;
-        if (!Object.values(TopicJoin.LEVELS).includes(level)) {
-            return res.badRequest('Invalid value for property "level". Possible values are ' + Object.values(TopicJoin.LEVELS) + '.', 1);
+        if (!Object.values(topicService.JOIN_LEVELS).includes(level)) {
+            return res.badRequest('Invalid value for property "level". Possible values are ' + Object.values(topicService.JOIN_LEVELS) + '.', 1);
         }
 
         const topicJoin = await topicService.updateTopicJoinToken(
@@ -392,10 +356,10 @@ module.exports = function (app) {
      *
      * @see https://github.com/citizenos/citizenos-fe/issues/311
      */
-    app.put('/api/users/:userId/topics/:topicId/join/:token', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
+    app.put('/api/users/:userId/topics/:topicId/join/:token', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), asyncMiddleware(async function (req, res) {
         const level = req.body.level;
-        if (!Object.values(TopicJoin.LEVELS).includes(level)) {
-            return res.badRequest('Invalid value for property "level". Possible values are ' + Object.values(TopicJoin.LEVELS) + '.', 1);
+        if (!Object.values(topicService.JOIN_LEVELS).includes(level)) {
+            return res.badRequest('Invalid value for property "level". Possible values are ' + Object.values(topicService.JOIN_LEVELS) + '.', 1);
         }
 
         const topicJoin = await topicService.updateTopicJoinLevel(
@@ -419,7 +383,7 @@ module.exports = function (app) {
     /**
      * Delete Topic
      */
-    app.delete('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async function (req, res, next) {
+    app.delete('/api/users/:userId/topics/:topicId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async function (req, res, next) {
         try {
             const activityContext = {
                 ip: req.ip,

@@ -2167,6 +2167,59 @@ module.exports = function (app) {
             };
         };
 
+        const createWithMeta = async (data, userId, partner, activityContext) => {
+            const topic = await create(data, userId, activityContext);
+
+            const user = await User.findOne({
+                where: {
+                    id: userId
+                },
+                attributes: ['id', 'name', 'language']
+            });
+
+            const authors = await User.findAll({
+                where: {
+                    id: topic.authorIds
+                },
+                attributes: ['id', 'name'],
+                raw: true
+            });
+
+            const resObject = topic.toJSON();
+            resObject.authors = authors;
+            resObject.padUrl = cosEtherpad.getUserAccessUrl(topic, user.id, user.name, user.language, partner);
+            resObject.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
+
+            resObject.sourcePartnerId = partner ? partner.id : null;
+            resObject.favourite = false;
+            resObject.permission = {
+                level: TopicMemberUser.LEVELS.admin
+            };
+
+            const topicJoin = await TopicJoin.findOne({ where: { topicId: topic.id } });
+            resObject.join = topicJoin.toJSON();
+
+            return resObject;
+        };
+
+        const findByPartnerObjectId = async (partnerId, sourcePartnerObjectId) => {
+            const topic = await Topic.findOne({
+                where: {
+                    sourcePartnerId: partnerId,
+                    sourcePartnerObjectId: sourcePartnerObjectId
+                }
+            });
+
+            if (!topic) {
+                return null;
+            }
+
+            return {
+                id: topic.id,
+                sourcePartnerObjectId: topic.sourcePartnerObjectId
+            };
+        };
+
         const topicMembersService = createTopicMembersService(app, { getById });
         const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
         const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
@@ -2177,6 +2230,7 @@ module.exports = function (app) {
         return {
             LEVELS: TopicMemberUser.LEVELS,
             GROUP_LEVELS: TopicMemberGroup.LEVELS,
+            JOIN_LEVELS: TopicJoin.LEVELS,
             STATUSES: Topic.STATUSES,
             VISIBILITY: Topic.VISIBILITY,
             getById,
@@ -2184,6 +2238,8 @@ module.exports = function (app) {
             getWithVote,
             getWithIdeation,
             create,
+            createWithMeta,
+            findByPartnerObjectId,
             update,
             destroy,
             syncTopicAuthors,

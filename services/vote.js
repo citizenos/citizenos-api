@@ -2112,6 +2112,7 @@ module.exports = function (app) {
     };
 
     return {
+        AUTH_TYPES: Vote.AUTH_TYPES,
         createTopicVote,
         readTopicVote,
         readPublicTopicVote,

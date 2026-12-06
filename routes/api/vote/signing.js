@@ -1,11 +1,6 @@
 'use strict';
 
 module.exports = function (app) {
-    const models = app.get('models');
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
-    const Vote = models.Vote;
-
     const logger = app.get('logger');
     const loginCheck = app.get('middleware.loginCheck');
     const authTokenRestrictedUse = app.get('middleware.authTokenRestrictedUse');
@@ -95,7 +90,7 @@ module.exports = function (app) {
     /**
      * Vote (Authenticated)
      */
-    app.post('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.voting]), async function (req, res, next) {
+    app.post('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true, [topicService.STATUSES.voting]), async function (req, res, next) {
         try {
             const { vote, options } = await voteService.handleTopicVotePreconditions({
                 topicId: req.params.topicId,
@@ -104,7 +99,7 @@ module.exports = function (app) {
             });
             const activityContext = buildActivityContext(req);
 
-            if (vote.authType === Vote.AUTH_TYPES.soft) {
+            if (vote.authType === voteService.AUTH_TYPES.soft) {
                 const { isClosed } = await voteService.handleTopicVoteSoft(vote, {
                     topicId: req.params.topicId,
                     userId: req.user.userId,
@@ -138,26 +133,25 @@ module.exports = function (app) {
     /**
      * Sign a Vote (Authenticated)
      */
-    app.post('/api/users/:userId/topics/:topicId/votes/:voteId/sign', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.voting]), handleVoteSign);
+    app.post('/api/users/:userId/topics/:topicId/votes/:voteId/sign', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true, [topicService.STATUSES.voting]), handleVoteSign);
 
     /**
      * Get Vote signing status (Authenticated)
      */
-    app.get('/api/users/:userId/topics/:topicId/votes/:voteId/status', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.voting]), handleVoteStatus);
+    app.get('/api/users/:userId/topics/:topicId/votes/:voteId/status', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true, [topicService.STATUSES.voting]), handleVoteStatus);
 
     /**
      * Vote (Un-authenticated)
      */
     app.post('/api/topics/:topicId/votes/:voteId', async function (req, res, next) {
         try {
-            const topic = await Topic.findOne({
-                where: { id: req.params.topicId },
+            const topic = await topicService.getById(req.params.topicId, null, {
                 attributes: ['id', 'visibility', 'status']
             });
-            if (!topic || topic.visibility !== Topic.VISIBILITY.public) {
+            if (!topic || topic.visibility !== topicService.VISIBILITY.public) {
                 return res.unauthorised();
             }
-            if (topic.status !== Topic.STATUSES.voting) {
+            if (topic.status !== topicService.STATUSES.voting) {
                 return res.forbidden('Voting is not allowed in current topic status.');
             }
 
@@ -167,7 +161,7 @@ module.exports = function (app) {
                 options: req.body.options
             });
 
-            if (vote.authType === Vote.AUTH_TYPES.soft) {
+            if (vote.authType === voteService.AUTH_TYPES.soft) {
                 logger.warn('Un-authenticated Voting is not supported for Votes with authType === soft.');
 
                 return res.badRequest('Un-authenticated Voting is not supported for Votes with authType === soft.');
