@@ -388,14 +388,22 @@ container.register('authHelpers', identityModule.authService);
 container.register('userService', identityModule.userService);
 container.register('partnerService', identityModule.partnerService);
 
+const createCommentsModule = require('../domains/comments');
+const commentsModule = createCommentsModule(app);
+container.register('commentsFacade', commentsModule.facade);
+container.register('commentsService', commentsModule.commentsService);
+
+const createDiscussionModule = require('../domains/discussion');
+const discussionModule = createDiscussionModule(app);
+container.register('discussionFacade', discussionModule.facade);
+container.register('discussionService', discussionModule.discussionService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user'];
+const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion'];
 const SERVICES = [
     'activity',
     'activityLog',
-    'comments',
-    'discussion',
     'group',
     'ideation',
     'permissions',

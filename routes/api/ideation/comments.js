@@ -8,12 +8,7 @@ module.exports = function (app) {
     const topicService = app.get('topicService');
     const commentsService = app.get('commentsService');
 
-    const commentsLib = commentsService({
-        parentIdParam: 'ideaId',
-        joinParentIdField: 'ideaId',
-        contextName: 'Idea',
-        listByTopic: false
-    });
+    const commentsLib = commentsService({ targetType: 'idea' });
     const commentHandlers = createCommentHandlers(app, commentsLib);
 
     /**

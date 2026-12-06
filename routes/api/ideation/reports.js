@@ -10,12 +10,7 @@ module.exports = function (app) {
     const ideationService = app.get('ideationService');
     const commentsService = app.get('commentsService');
 
-    const commentsLib = commentsService({
-        parentIdParam: 'ideaId',
-        joinParentIdField: 'ideaId',
-        contextName: 'Idea',
-        listByTopic: false
-    });
+    const commentsLib = commentsService({ targetType: 'idea' });
     const commentHandlers = createCommentHandlers(app, commentsLib);
 
     /**

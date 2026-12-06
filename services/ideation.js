@@ -4,6 +4,7 @@ const _ = require('lodash');
 const DomainError = require('../src/shared/utils/DomainError');
 const createIdeationAttachmentsService = require('../src/domains/ideation/services/ideationAttachments.service');
 const createIdeationReportsService = require('../src/domains/ideation/services/ideationReports.service');
+const createIdeaCommentTargetAdapter = require('../src/domains/ideation/commentTargetAdapter');
 
 module.exports = function (app) {
     const models = app.get('models');
@@ -1581,6 +1582,11 @@ module.exports = function (app) {
 
     const ideationAttachmentsService = createIdeationAttachmentsService(app, { getAttachments });
     const ideationReportsService = createIdeationReportsService(app, { verifyIdeaInTopic });
+
+    const commentsFacade = app.get('commentsFacade');
+    if (commentsFacade && commentsFacade.registerTargetAdapter) {
+        commentsFacade.registerTargetAdapter('idea', createIdeaCommentTargetAdapter(app));
+    }
 
     return {
         ATTACHMENT_TYPES: IdeaAttachment.ATTACHMENT_TYPES,

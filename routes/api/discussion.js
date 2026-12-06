@@ -14,12 +14,7 @@ module.exports = function (app) {
     const createCommentHandlers = require('./lib/commentsHandlers');
 
     const commentsService = app.get('commentsService');
-    const commentsLib = commentsService({
-        parentIdParam: 'discussionId',
-        joinParentIdField: 'discussionId',
-        contextName: 'Discussion',
-        listByTopic: true
-    });
+    const commentsLib = commentsService({ targetType: 'discussion' });
     const commentHandlers = createCommentHandlers(app, commentsLib);
 
     const isCommentCreator = commentHandlers.isCommentCreator();

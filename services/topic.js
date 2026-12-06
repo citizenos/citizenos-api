@@ -2220,6 +2220,13 @@ module.exports = function (app) {
             };
         };
 
+        const incrementCommentCount = async (topicId, transaction) => {
+            await Topic.increment('commentCount', {
+                where: { id: topicId },
+                transaction
+            });
+        };
+
         const topicMembersService = createTopicMembersService(app, { getById });
         const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
         const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
@@ -2252,6 +2259,7 @@ module.exports = function (app) {
             countUserTopicsByStatus,
             updateTopicJoinToken,
             updateTopicJoinLevel,
+            incrementCommentCount,
             listUserTopics,
             listPublicTopics,
             hasPermission,
