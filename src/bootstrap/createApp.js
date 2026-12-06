@@ -258,6 +258,9 @@ const accessService = require('../domains/access')(app);
 container.register('accessService', accessService);
 container.register('permissionsService', accessService);
 
+const eventBus = require('./eventBus')(app);
+container.register('eventBus', eventBus);
+
 app.set('notifications', notifications(app));
 app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
