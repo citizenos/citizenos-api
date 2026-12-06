@@ -913,6 +913,23 @@ COMMENT ON COLUMN public."Discussions".deadline IS 'Deadline for the discussion.
 
 
 --
+-- Name: DomainEvents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public."DomainEvents" (
+    id uuid NOT NULL,
+    type character varying(128) NOT NULL,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    status character varying(24) DEFAULT 'pending'::character varying NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    "lastError" text,
+    "processedAt" timestamp with time zone,
+    "createdAt" timestamp with time zone NOT NULL,
+    "updatedAt" timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: FolderIdeas; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3101,6 +3118,14 @@ ALTER TABLE ONLY public."Discussions"
 
 
 --
+-- Name: DomainEvents DomainEvents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public."DomainEvents"
+    ADD CONSTRAINT "DomainEvents_pkey" PRIMARY KEY (id);
+
+
+--
 -- Name: FolderIdeas FolderIdeas_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3572,6 +3597,20 @@ CREATE INDEX activities_user_ids ON public."Activities" USING gin ("userIds");
 --
 
 CREATE INDEX idx_discussion_comments_comment_id ON public."DiscussionComments" USING btree ("commentId");
+
+
+--
+-- Name: idx_domain_events_pending_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_domain_events_pending_created_at ON public."DomainEvents" USING btree ("createdAt") WHERE ((status)::text = 'pending'::text);
+
+
+--
+-- Name: idx_domain_events_type_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_domain_events_type_created_at ON public."DomainEvents" USING btree (type, "createdAt");
 
 
 --
@@ -4648,4 +4687,5 @@ COPY public."SequelizeMeta" (name) FROM stdin;
 20260529120000-denormalize-topic-counts-and-activity.js
 20261128120000-security-user-password-and-changed-at.js
 20261201120000-add-indexes-and-membercount-triggers.js
+20261206120000-create-domain-events.js
 \.
