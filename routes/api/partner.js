@@ -1,7 +1,7 @@
 'use strict';
 
 module.exports = function (app) {
-    const authService = app.get('authService');
+    const partnerService = app.get('partnerService');
     const topicService = app.get('topicService');
 
     /**
@@ -9,7 +9,7 @@ module.exports = function (app) {
      */
     app.get('/api/partners/:partnerId', async function (req, res, next) {
         try {
-            const partner = await authService.getPartnerById(req.params.partnerId);
+            const partner = await partnerService.getPartnerById(req.params.partnerId);
             if (!partner) {
                 return res.notFound();
             }

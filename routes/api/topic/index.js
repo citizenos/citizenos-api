@@ -16,6 +16,7 @@ module.exports = function (app) {
     const cosUpload = app.get('cosUpload');
 
     const topicService = app.get('topicService');
+    const topicReadModelQuery = app.get('topicReadModelQuery');
 
     /**
      * Create a new Topic
@@ -103,7 +104,7 @@ module.exports = function (app) {
             } catch (err) {
                 logger.error('Failed to sync topic with pad', err);
             }
-            const topic = await topicService.readAuthTopic(topicId, include, user, partner);
+            const topic = await topicReadModelQuery.readAuthTopic(topicId, include, user, partner);
             if (!topic) {
                 return res.notFound();
             }
@@ -162,7 +163,7 @@ module.exports = function (app) {
         }
 
         try {
-            const topic = await topicService.readPublicTopic(topicId, include);
+            const topic = await topicReadModelQuery.readPublicTopic(topicId, include);
 
             if (!topic) {
                 return res.notFound();
@@ -403,7 +404,7 @@ module.exports = function (app) {
      */
     app.get('/api/users/:userId/topics', loginCheck(['partner']), async function (req, res, next) {
         try {
-            const result = await topicService.listUserTopics(req.user.userId, req.user.partnerId, req.query);
+            const result = await topicReadModelQuery.listUserTopics(req.user.userId, req.user.partnerId, req.query);
 
             return res.ok(result);
         } catch (e) {
@@ -419,7 +420,7 @@ module.exports = function (app) {
      */
     app.get('/api/topics', async function (req, res, next) {
         try {
-            const result = await topicService.listPublicTopics(req.query);
+            const result = await topicReadModelQuery.listPublicTopics(req.query);
 
             if (!result) {
                 return res.notFound();

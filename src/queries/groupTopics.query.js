@@ -15,7 +15,7 @@ module.exports = function createGroupTopicsQuery (app) {
     const db = models.sequelize;
     const _ = app.get('lodash');
     const urlLib = app.get('urlLib');
-    const getVoteService = () => app.get('voteService');
+    const getVotesFacade = () => app.get('votesFacade') || app.get('voteService');
 
     const Group = models.Group;
     const TopicMemberGroup = models.TopicMemberGroup;
@@ -134,7 +134,7 @@ module.exports = function createGroupTopicsQuery (app) {
                 , tv."type" as "vote.type"
                 `;
                 groupBy += 'tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."maxChoices", tv."minChoices", tv."type", ';
-                voteResults = getVoteService().getAllVotesResults();
+                voteResults = getVotesFacade().getAllVotesResults();
             } else {
                 returncolumns += ', tv."voteId"';
             }
