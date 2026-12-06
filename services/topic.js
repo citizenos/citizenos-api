@@ -1,6 +1,7 @@
 'use strict';
 
 const _ = require('lodash');
+const DomainError = require('../src/shared/utils/DomainError');
 const createTopicMembersService = require('../src/domains/topic/services/topicMembers.service');
 const createTopicInvitesService = require('../src/domains/topic/services/topicInvites.service');
 const createTopicAttachmentsService = require('../src/domains/topic/services/topicAttachments.service');
@@ -2227,6 +2228,45 @@ module.exports = function (app) {
             });
         };
 
+        const getTopicSummary = async (topicId, transaction = null) => {
+            return await Topic.findByPk(topicId, { transaction });
+        };
+
+        const activatePhase = async (topicId, targetStatus, actor, transaction = null, options = {}) => {
+            const validStatuses = Object.values(Topic.STATUSES);
+            if (!validStatuses.includes(targetStatus)) {
+                throw DomainError.badRequest(`Invalid topic status: ${targetStatus}`);
+            }
+
+            const topic = options.topic || await Topic.findByPk(topicId, { transaction });
+            if (!topic) {
+                throw DomainError.notFound('Topic not found');
+            }
+
+            if (topic.status === Topic.STATUSES.draft) {
+                return topic;
+            }
+
+            const target = options.includeOldTopicAsTarget ? Topic.build(topic.toJSON()) : null;
+            topic.status = targetStatus;
+
+            const activityActor = actor
+                ? { type: actor.type || 'User', id: actor.id, ip: actor.ip }
+                : null;
+            const activityContext = options.context ?? actor?.context;
+
+            await cosActivities.updateActivity(
+                topic,
+                target,
+                activityActor,
+                activityContext,
+                transaction
+            );
+
+            await topic.save({ returning: true, transaction });
+            return topic;
+        };
+
         const topicMembersService = createTopicMembersService(app, { getById });
         const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
         const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
@@ -2260,6 +2300,8 @@ module.exports = function (app) {
             updateTopicJoinToken,
             updateTopicJoinLevel,
             incrementCommentCount,
+            getTopicSummary,
+            activatePhase,
             listUserTopics,
             listPublicTopics,
             hasPermission,

@@ -398,14 +398,18 @@ const discussionModule = createDiscussionModule(app);
 container.register('discussionFacade', discussionModule.facade);
 container.register('discussionService', discussionModule.discussionService);
 
+const createIdeationModule = require('../domains/ideation');
+const ideationModule = createIdeationModule(app);
+container.register('ideationFacade', ideationModule.facade);
+container.register('ideationService', ideationModule.ideationService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion'];
+const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation'];
 const SERVICES = [
     'activity',
     'activityLog',
     'group',
-    'ideation',
     'permissions',
     'search',
     'topic',
@@ -419,6 +423,9 @@ if (unlistedServices.length) {
 SERVICES.forEach(function (name) {
     container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
+
+const createTopicFacade = require('../domains/topic/public');
+container.register('topicFacade', createTopicFacade(app.get('topicService')));
 
 const groupTopicsQuery = require('../queries/groupTopics.query')(app);
 container.register('groupTopicsQuery', groupTopicsQuery);

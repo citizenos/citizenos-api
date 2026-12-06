@@ -331,7 +331,7 @@ citizenos-api/
 *(Teostatakse lehtdomeenidest tuuma poole, üks domeen korraga:)*
 - [x] **3.1 `identity` (`user` + `auth` + `partner`):** lisada `inviteResolverRegistry`, et `auth` ei impordiks `TopicInviteUser`/`GroupInviteUser` mudeleid.
 - [x] **3.2 `comments` ja `discussion`:** rakendada `CommentTargetAdapter` muster, et `comments` ei sõltuks `Idea`/`Ideation`/`Discussion`/`Topic` mudelitest.
-- [ ] **3.3 `ideation`:** suunata `topic.status` ja `addUserAsMember` läbi `topic/public.js` fassaadi.
+- [x] **3.3 `ideation`:** suunata `topic.status` ja `addUserAsMember` läbi `topic/public.js` fassaadi.
 - [ ] **3.4 `votes` (`core` + `signing`):**
   - [ ] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
   - [ ] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).

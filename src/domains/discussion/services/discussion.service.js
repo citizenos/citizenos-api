@@ -12,6 +12,7 @@ module.exports = function createDiscussionService (app) {
     const models = app.get('models');
     const db = models.sequelize;
     const cosActivities = app.get('cosActivities');
+    const getTopicFacade = () => app.get('topicFacade');
 
     const Topic = models.Topic;
     const Discussion = models.Discussion;
@@ -115,11 +116,14 @@ module.exports = function createDiscussionService (app) {
             t
         );
 
-        if (topic.status !== Topic.STATUSES.draft) {
-            topic.status = Topic.STATUSES.inProgress;
-            await cosActivities.updateActivity(topic, null, actor, actor.context, t);
-            await topic.save({ returning: true, transaction: t });
-        }
+        const topicFacade = getTopicFacade();
+        await topicFacade.activatePhase(
+            topicId,
+            topicFacade.STATUSES.inProgress,
+            actor,
+            t,
+            { topic }
+        );
 
         return discussion;
     };

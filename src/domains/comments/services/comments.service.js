@@ -28,7 +28,7 @@ module.exports = function createCommentsService (app, deps = {}) {
     const CommentAttachment = models.CommentAttachment;
     const User = models.User;
 
-    const topicService = () => app.get('topicService');
+    const getTopicFacade = () => app.get('topicFacade');
     const targetAdapterRegistry = deps.targetAdapterRegistry || createTargetAdapterRegistry();
 
     return function forContext (contextOptions = {}) {
@@ -151,11 +151,11 @@ module.exports = function createCommentsService (app, deps = {}) {
                     );
                 }
 
-                await topicService().addUserAsMember(userId, targetEntity ? targetEntity.id : topicId, t);
+                await getTopicFacade().ensureParticipant(targetEntity ? targetEntity.id : topicId, userId, t);
 
                 await adapter.linkCommentToTarget(comment.id, parentRef, t);
 
-                await topicService().incrementCommentCount(topicId, t);
+                await getTopicFacade().incrementCommentCount(topicId, t);
 
                 // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
                 const c = await db.query(
@@ -662,7 +662,7 @@ module.exports = function createCommentsService (app, deps = {}) {
                     transaction: t
                 });
 
-                await topicService().addUserAsMember(userId, parentRef.topicId, t);
+                await getTopicFacade().ensureParticipant(parentRef.topicId, userId, t);
 
                 if (vote) {
                     vote.value = (vote.value === parsedValue) ? 0 : parsedValue;
