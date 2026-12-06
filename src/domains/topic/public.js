@@ -21,6 +21,8 @@ module.exports = function createTopicFacade (topicService) {
         getTopicSummary: (topicId, tx = null) =>
             topicService.getTopicSummary(topicId, tx),
         getVotingSnapshot: (topicId, tx = null, options = {}) =>
-            topicService.getVotingSnapshot(topicId, tx, options)
+            topicService.getVotingSnapshot(topicId, tx, options),
+        syncTopicAuthors: (topicId) =>
+            topicService.syncTopicAuthors(topicId)
     };
 };

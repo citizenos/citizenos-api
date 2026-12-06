@@ -25,7 +25,6 @@ const uuid = require('uuid');
 const jwt = require('jsonwebtoken');
 const fastCsv = require('fast-csv');
 const Bdoc = require('../../libs/bdoc');
-const cosHtmlToDocx = require('../../libs/cosHtmlToDocx');
 const superagent = require('superagent');
 const helmet = require('helmet');
 const SevenZip = require('node-7z');
@@ -244,7 +243,6 @@ app.set('uuid', uuid);
 app.set('jwt', jwt);
 app.set('fastCsv', fastCsv);
 app.set('Bdoc', Bdoc);
-app.set('cosHtmlToDocx', cosHtmlToDocx);
 app.set('etherpadClient', etherpadClient);
 app.set('superagent', superagent);
 app.set('moment', moment);
@@ -266,12 +264,10 @@ const eventBus = require('./eventBus')(app);
 container.register('eventBus', eventBus);
 
 app.set('notifications', notifications(app));
-require('../domains/topic/subscribers/activity.subscriber')(app);
 require('../domains/activity/subscribers/notifications.subscriber')(app);
 app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
 app.set('util', require('../../libs/util'));
-app.set('cosEtherpad', require('../../libs/cosEtherpad')(app));
 app.set('cosJwt', require('../../libs/cosJwt')(app));
 app.set('cosUpload', require('../../libs/cosUpload')(app));
 app.set('ssrf', require('../../libs/ssrf'));
@@ -391,6 +387,13 @@ container.register('authHelpers', identityModule.authService);
 container.register('userService', identityModule.userService);
 container.register('partnerService', identityModule.partnerService);
 
+const createTopicModule = require('../domains/topic');
+const topicModule = createTopicModule(app);
+container.register('cosEtherpad', topicModule.etherpadService);
+container.register('cosHtmlToDocx', topicModule.docxService);
+container.register('topicFacade', topicModule.facade);
+container.register('topicService', topicModule.topicService);
+
 const createCommentsModule = require('../domains/comments');
 const commentsModule = createCommentsModule(app);
 container.register('commentsFacade', commentsModule.facade);
@@ -419,13 +422,12 @@ container.register('groupService', groupModule.groupService);
 
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote', 'group'];
+const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote', 'group', 'topic'];
 const SERVICES = [
     'activity',
     'activityLog',
     'permissions',
-    'search',
-    'topic'
+    'search'
 ];
 const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
     .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')) && !MIGRATED_SERVICES.includes(path.basename(f, '.js')));
@@ -436,8 +438,8 @@ SERVICES.forEach(function (name) {
     container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
 
-const createTopicFacade = require('../domains/topic/public');
-container.register('topicFacade', createTopicFacade(app.get('topicService')));
+const topicReadModelQuery = require('../queries/topicReadModel.query')(app);
+container.register('topicReadModelQuery', topicReadModelQuery);
 
 const groupTopicsQuery = require('../queries/groupTopics.query')(app);
 container.register('groupTopicsQuery', groupTopicsQuery);

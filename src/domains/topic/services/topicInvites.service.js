@@ -919,11 +919,6 @@ module.exports = function createTopicInvitesService (app, { getById, _hasPermiss
         });
     };
 
-    const identityService = app.get('identityService');
-    if (identityService && identityService.registerInviteResolver) {
-        identityService.registerInviteResolver('topic', findValidTopicInvite);
-    }
-
     return {
         createTopicUserInvites,
         listPendingTopicInvites,
