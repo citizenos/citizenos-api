@@ -313,9 +313,9 @@ citizenos-api/
 - [x] Täiendada `src/domains/access/`: koondada sinna kogu dubleeritud õiguste ja efektiivsete liikmete SQL failidest `services/permissions.js`, `routes/api/internal/topic.js`, `routes/api/internal/cron.js`, `libs/email.js`, `libs/notifications.js`, `services/vote.js`.
 - [x] Eraldada `src/shared/eid/`: tõsta `smartId`, `mobileId`, `webEid`, `certTrust` ja e-ID staatuskontroll `services/auth.js`-st ühisesse taristumoodulisse (kasutavad nii `identity` kui `votes`).
 - [x] Luua `src/bootstrap/eventBus.js` + `DomainEvents` (Transactional Outbox) mudel ja migratsioon (Faas 1-s käivitusega `t.afterCommit` sees).
-- [ ] Lahutada `libs/cosActivities.js` -> `libs/notifications.js` -> `libs/email.js` kett:
-  - [ ] Eemaldada sünkroonne `Topic.update({ lastActivityAt })` ja `notifications.sendActivityNotifications` kutse `cosActivities._saveActivity` seest; avaldada sündmus läbi `eventBus`-i.
-  - [ ] Eraldada `src/shared/mail/` (ainult Mustache + Campaign/Mailgun, 0 DB mudelit) `activity/emailComposer` kihist.
+- [x] Lahutada `libs/cosActivities.js` -> `libs/notifications.js` -> `libs/email.js` kett:
+  - [x] Eemaldada sünkroonne `Topic.update({ lastActivityAt })` ja `notifications.sendActivityNotifications` kutse `cosActivities._saveActivity` seest; avaldada sündmus läbi `eventBus`-i.
+  - [x] Eraldada `src/shared/mail/` (ainult Mustache + Campaign/Mailgun, 0 DB mudelit) `activity/emailComposer` kihist.
 - **Verifitseerimine:** `npm run eslint`, `npm test` (eriti `activity.js`, `auth.js`, `topic-*.js`, `topic-votes.js`, `security-audit.js`, `stability-regression.js`).
 
 ### Faas 2 — Paksude route'ide tühjendamine ja Expressi eemaldamine teenustest

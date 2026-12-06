@@ -12,7 +12,6 @@ module.exports = function (app) {
     const urlLib = app.get('urlLib');
     const _ = app.get('lodash');
     const config = app.get('config');
-    const fs = app.get('fs');
     const path = require('path');
     const moment = app.get('moment');
     const cosJwt = app.get('cosJwt');
@@ -26,125 +25,11 @@ module.exports = function (app) {
     const GroupMemberUser = models.GroupMemberUser;
 
     const templateRoot = app.get('EMAIL_TEMPLATE_ROOT');
-    const templateRootLocal = app.get('EMAIL_TEMPLATE_ROOT_LOCAL');
-
-    const emailHeaderLogoName = 'logo.png';
-    const emailFooterImageName = 'together.png';
-    let emailHeaderLogo = path.join(templateRoot, 'images/logo-email.png');
-    const emailFooterImage = path.join(templateRoot, 'images/together.png');
-    if (fs.existsSync(path.join(templateRootLocal, 'images/logo-email.png'))) {
-        emailHeaderLogo = path.join(templateRootLocal, 'images/logo-email.png');
-    }
-    logger.debug('Using email header logo from', emailHeaderLogo);
-
-    // Default e-mail sending options common to all e-mails
-    // NOTE: ALWAYS CLONE (_.cloneDeep) this, do not modify!
-    const EMAIL_OPTIONS_DEFAULT = {
-        images: [
-            {
-                name: emailHeaderLogoName,
-                file: emailHeaderLogo
-            },
-            {
-                name: emailFooterImageName,
-                file: emailFooterImage
-            }
-        ],
-        styles: config.email.styles,
-        linkedData: {
-            footerLinks: {
-                linkToPlatform: config.email.linkToPlatform || urlLib.getFe(),
-                linkToPrivacyPolicy: config.email.linkToPrivacyPolicy
-            }
-        },
-        provider: {
-            merge: {} // TODO: empty merge required until fix - https://github.com/bevacqua/campaign-mailgun/issues/1
-        }
-    };
-
-    const socialItems = ['Twitter', 'LinkedIn', 'Facebook', 'Instagram', 'YouTube', 'GitHub'];
-
-    socialItems.forEach((item) => {
-        EMAIL_OPTIONS_DEFAULT.images.push({
-            name: `${item}.png`,
-            file: path.join(templateRoot, `images/${item}.png`)
-        });
-    });
-
-    const MAX_TEMPLATE_CACHE_SIZE = 200;
-    const SAFE_TEMPLATE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-    const SAFE_LANGUAGE_RE = /^[a-z]{2}(-[a-z]{2})?$/;
-    const templateCache = new Map();
-
-    /**
-     * Resolve template (body and localization strings) based on template name and language.
-     *
-     * The *.mu template can have an HTML multiline comment, which contains translation strings like e-mail subject
-     *
-     * @param {string} template Template name WITHOUT the ".mu" extension
-     * @param {string} [language] Language code (en, et). Default 'en'.
-     *
-     * @return {object} Template object {body: .., translations: }
-     *
-     * @private
-     */
-    const resolveTemplate = (template, language) => {
-        if (typeof template !== 'string' || !SAFE_TEMPLATE_NAME_RE.test(template)) {
-            throw new Error('Invalid email template name');
-        }
-
-        const rawLang = typeof language === 'string' ? language.toLowerCase() : 'en';
-        const lang = SAFE_LANGUAGE_RE.test(rawLang) ? rawLang : 'en';
-
-        const resolvedRoot = path.resolve(templateRoot);
-        const pathTemplate = path.resolve(resolvedRoot, 'build', `${template}_${lang}.html`);
-        const pathTemplateFallback = path.resolve(resolvedRoot, `${template}.html`);
-        const pathTranslations = path.resolve(resolvedRoot, 'languages', `${lang}.json`);
-        const pathTranslationsFallback = path.resolve(resolvedRoot, 'languages', 'en.json');
-
-        for (const p of [pathTemplate, pathTemplateFallback, pathTranslations, pathTranslationsFallback]) {
-            if (!p.startsWith(resolvedRoot + path.sep)) {
-                throw new Error('Invalid email template path');
-            }
-        }
-
-        const cachedTemplateObj = templateCache.get(pathTemplate);
-        if (cachedTemplateObj) {
-            return cachedTemplateObj;
-        }
-
-        const templateObj = {
-            body: null,
-            translations: null,
-            language: lang
-        };
-
-        // TODO: Rewrite to async FS operations
-        try {
-            templateObj.body = fs.readFileSync(pathTemplate, { encoding: 'utf8' });
-        } catch (e) {
-            logger.debug(e);
-            logger.warn('Could not read template using fallback instead!', pathTemplate, pathTemplateFallback);
-            templateObj.body = fs.readFileSync(pathTemplateFallback, { encoding: 'utf8' });
-        }
-
-        // TODO: Rewrite to async FS operations
-        try {
-            templateObj.translations = JSON.parse(fs.readFileSync(pathTranslations, { encoding: 'utf8' }));
-        } catch (e) {
-            logger.debug(e);
-            logger.warn('Could not read translations using fallback instead!', pathTemplate, pathTemplateFallback);
-            templateObj.translations = JSON.parse(fs.readFileSync(pathTranslationsFallback, { encoding: 'utf8' }));
-        }
-
-        if (templateCache.size >= MAX_TEMPLATE_CACHE_SIZE) {
-            const oldestKey = templateCache.keys().next().value;
-            templateCache.delete(oldestKey);
-        }
-        templateCache.set(pathTemplate, templateObj);
-
-        return templateObj;
-    };
+    const mail = app.get('mail');
+    const SAFE_TEMPLATE_NAME_RE = mail.SAFE_TEMPLATE_NAME_RE;
+    const EMAIL_OPTIONS_DEFAULT = mail.defaultOptions;
+    const resolveTemplate = mail.resolveTemplate;
+    const handleAllPromises = mail.handleAllPromises;
 
     /**
      * Get Topic Member Users, be it directly or through Groups
@@ -203,43 +88,6 @@ module.exports = function (app) {
      */
     const _getModerators = (sourcePartnerId) => {
         return getAccessService().getModerators(sourcePartnerId);
-    };
-
-    const handleAllPromises = async (emailPromises) => {
-        let errors = [];
-        let done = [];
-        const results = await Promise.allSettled(emailPromises);
-        results.forEach((inspection) => {
-            if (inspection.value && inspection.value.status === 'rejected') {
-                logger.error('FAILED:', inspection.value.reason);
-                errors.push(inspection.value);
-            } else {
-                if (Array.isArray(inspection.value)) {
-                    inspection.value.forEach((result) => {
-                        if (result.status === 'ERROR') {
-                            logger.error('ERROR e-mail:', result.message);
-                            errors.push({
-                                state: 'rejected',
-                                value: result.message
-                            })
-                        } else if (result.status === 'rejected') {
-                            logger.error('ERROR e-mail :', result.reason);
-                            errors.push(result.reason);
-                        }
-                    })
-                } else {
-                    done.push({
-                        state: "success",
-                        value: inspection.value
-                    });
-                }
-            }
-        });
-
-        return {
-            done,
-            errors
-        }
     };
 
     /**

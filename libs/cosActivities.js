@@ -8,10 +8,9 @@ module.exports = function (app) {
     const db = models.sequelize;
     const uuid = app.get('uuid');
     const logger = app.get('logger');
-    const notifications = app.get('notifications');
+    const getEventBus = () => app.get('eventBus');
 
     const Activity = models.Activity;
-    const Topic = models.Topic;
 
     const _setExtraProperties = function (inputObject, targetObject) {
         if (!targetObject.topicId && inputObject.topicId) {
@@ -152,21 +151,20 @@ module.exports = function (app) {
                 }
             );
 
-        if (activityObject.topicIds && activityObject.topicIds.length) {
-            await Topic.update(
+        const eventBus = getEventBus();
+        if (eventBus) {
+            await eventBus.publish(
+                'activity.recorded',
                 {
-                    lastActivityAt: activitySaved.createdAt
+                    activity: typeof activitySaved.toJSON === 'function' ? activitySaved.toJSON() : activitySaved,
+                    topicIds: activityObject.topicIds,
+                    createdAt: activitySaved.createdAt
                 },
-                {
-                    where: {
-                        id: activityObject.topicIds
-                    },
-                    transaction: transaction
-                }
+                { transaction }
             );
         }
 
-        return notifications.sendActivityNotifications(activitySaved);
+        return activitySaved;
     };
 
     const _getInstanceChangeSet = function (instance) {
@@ -409,7 +407,18 @@ module.exports = function (app) {
         }
 
         if (act && act[0] && act[0].isnew) {
-            await notifications.sendActivityNotifications(act[0]);
+            const eventBus = getEventBus();
+            if (eventBus) {
+                await eventBus.publish(
+                    'activity.recorded',
+                    {
+                        activity: act[0],
+                        topicIds: act[0].topicIds || [instance.id],
+                        createdAt: act[0].createdAt
+                    },
+                    { transaction }
+                );
+            }
         }
 
     };
