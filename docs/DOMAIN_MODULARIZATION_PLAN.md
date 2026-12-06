@@ -332,10 +332,10 @@ citizenos-api/
 - [x] **3.1 `identity` (`user` + `auth` + `partner`):** lisada `inviteResolverRegistry`, et `auth` ei impordiks `TopicInviteUser`/`GroupInviteUser` mudeleid.
 - [x] **3.2 `comments` ja `discussion`:** rakendada `CommentTargetAdapter` muster, et `comments` ei sõltuks `Idea`/`Ideation`/`Discussion`/`Topic` mudelitest.
 - [x] **3.3 `ideation`:** suunata `topic.status` ja `addUserAsMember` läbi `topic/public.js` fassaadi.
-- [ ] **3.4 `votes` (`core` + `signing`):**
-  - [ ] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
-  - [ ] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).
-  - [ ] Liigutada `cosSignature` ajutised/lõppfailid lokaalselt `FILE_ROOT` kettalt `src/shared/storage/` (S3) peale.
+- [x] **3.4 `votes` (`core` + `signing`):**
+  - [x] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
+  - [x] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).
+  - [x] Liigutada `cosSignature` ajutised/lõppfailid lokaalselt `FILE_ROOT` kettalt `src/shared/storage/` (S3) peale.
 - [ ] **3.5 `group`:** eemaldada otseviited `voteService` ja `topicService` pihta (`access/public.js` + `queries/groupTopics.query.js`).
 - [ ] **3.6 `topic`:** koondada teema, Etherpadi ja DOCX-i teenused; liigutada hääletuse/ideekorje kokkuvõtete külgepookimine `queries/topicReadModel.query.js` alla.
 - [ ] **3.7 `activity` + `queries/`:** koondada `activity`, `search`, `stats` ja lugemismudelid.

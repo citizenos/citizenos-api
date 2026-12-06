@@ -19,6 +19,8 @@ module.exports = function createTopicFacade (topicService) {
         incrementCommentCount: (topicId, tx = null) =>
             topicService.incrementCommentCount(topicId, tx),
         getTopicSummary: (topicId, tx = null) =>
-            topicService.getTopicSummary(topicId, tx)
+            topicService.getTopicSummary(topicId, tx),
+        getVotingSnapshot: (topicId, tx = null, options = {}) =>
+            topicService.getVotingSnapshot(topicId, tx, options)
     };
 };

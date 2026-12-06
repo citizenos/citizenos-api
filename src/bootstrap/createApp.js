@@ -227,6 +227,10 @@ if (config.storage?.type.toLowerCase() === 's3') {
     app.set('cosS3', cosS3);
 }
 
+const storage = require('../shared/storage')(app);
+container.register('storage', storage);
+container.register('objectStorage', storage.objectStorage);
+
 app.set('url', require('url'));
 app.set('lodash', lodash);
 app.set('validator', require('validator'));
@@ -283,7 +287,6 @@ if (eid.smartId) {
 if (eid.mobileId) {
     container.register('mobileId', eid.mobileId);
 }
-app.set('cosSignature', require('../../libs/cosSignature')(app));
 
 if (typeof config.email === 'string') {
     config.email = JSON.parse(config.email); // Support JSON string from ENV
@@ -403,17 +406,22 @@ const ideationModule = createIdeationModule(app);
 container.register('ideationFacade', ideationModule.facade);
 container.register('ideationService', ideationModule.ideationService);
 
+const createVotesModule = require('../domains/votes');
+const votesModule = createVotesModule(app);
+container.register('votesFacade', votesModule.facade);
+container.register('voteService', votesModule.voteService);
+container.register('cosSignature', votesModule.signingService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation'];
+const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote'];
 const SERVICES = [
     'activity',
     'activityLog',
     'group',
     'permissions',
     'search',
-    'topic',
-    'vote'
+    'topic'
 ];
 const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
     .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')) && !MIGRATED_SERVICES.includes(path.basename(f, '.js')));

@@ -21,7 +21,6 @@ module.exports = function (app) {
         const urlLib = app.get('urlLib');
         const cosEtherpad = app.get('cosEtherpad');
         const cosActivities = app.get('cosActivities');
-        const cosSignature = app.get('cosSignature');
         const cosUpload = app.get('cosUpload');
 
         /**
@@ -278,31 +277,41 @@ module.exports = function (app) {
                 Object.assign(topic, data);
                 await topic.save({ transaction: t });
 
-                if (isTransitioningToVoting && topic.Votes && topic.Votes.length > 0) {
-                    const vote = topic.Votes[0];
-                    const existingVoterContainers = await models.VoteUserContainer.count({
-                        where: { voteId: vote.id },
-                        transaction: t
-                    });
-                    if (existingVoterContainers === 0 && vote.authType === Vote.AUTH_TYPES.hard) {
-                        const voteOptions = await models.VoteOption.findAll({
-                            where: { voteId: vote.id },
-                            transaction: t
-                        });
-                        if (voteOptions.length > 0) {
-                            await cosSignature.createVoteFiles(topic, vote, voteOptions, t);
-                        }
-                    }
-                }
-
                 if (isBackToVoting) {
-                    const vote = topic.Votes[0];
-                    await cosSignature.deleteFinalBdoc(topicId, vote.id);
                     await TopicEvent.destroy({
                         where: { topicId: topicId },
                         force: true,
                         transaction: t
                     });
+                }
+
+                const eventBus = app.get('eventBus');
+                if (eventBus) {
+                    const voteId = topic.Votes && topic.Votes.length > 0 ? topic.Votes[0].id : null;
+                    if (data.status && data.status !== previousStatus) {
+                        await eventBus.publish(
+                            'topic.statusChanged',
+                            {
+                                topicId: topic.id,
+                                previousStatus,
+                                status: topic.status,
+                                isTransitioningToVoting,
+                                voteId
+                            },
+                            { transaction: t }
+                        );
+                    }
+
+                    if (isBackToVoting) {
+                        await eventBus.publish(
+                            'topic.reopenedForVoting',
+                            {
+                                topicId: topic.id,
+                                voteId
+                            },
+                            { transaction: t }
+                        );
+                    }
                 }
 
                 // Activity log
@@ -2267,6 +2276,47 @@ module.exports = function (app) {
             return topic;
         };
 
+        const getVotingSnapshot = async (topicId, transaction = null, options = {}) => {
+            const topic = options.topic || await Topic.findByPk(topicId, { transaction });
+            if (!topic) {
+                return null;
+            }
+
+            if (options.onlyIfEmpty) {
+                if (cosEtherpad && !cosEtherpad.hasVisibleHtmlContent(topic.description) && topic.id) {
+                    try {
+                        const padHtml = await cosEtherpad.readPadTopic(topic.id);
+                        if (cosEtherpad.hasVisibleHtmlContent(padHtml)) {
+                            topic.description = padHtml;
+                            await Topic.update(
+                                { description: padHtml },
+                                {
+                                    where: { id: topic.id },
+                                    transaction
+                                }
+                            );
+                        }
+                    } catch (err) {
+                        logger.warn('Failed to backfill empty topic description from Etherpad during voting snapshot', topic.id, err.message);
+                    }
+                }
+                return topic;
+            }
+
+            if (cosEtherpad) {
+                try {
+                    const syncedTopic = await cosEtherpad.syncTopicWithPad(topic.id);
+                    if (syncedTopic && cosEtherpad.hasVisibleHtmlContent(syncedTopic.description)) {
+                        topic.description = syncedTopic.description;
+                    }
+                } catch (err) {
+                    logger.warn('Failed to sync topic with Etherpad for voting snapshot, falling back to DB topic', topic.id, err.message);
+                }
+            }
+
+            return topic;
+        };
+
         const topicMembersService = createTopicMembersService(app, { getById });
         const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
         const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
@@ -2302,6 +2352,7 @@ module.exports = function (app) {
             incrementCommentCount,
             getTopicSummary,
             activatePhase,
+            getVotingSnapshot,
             listUserTopics,
             listPublicTopics,
             hasPermission,
