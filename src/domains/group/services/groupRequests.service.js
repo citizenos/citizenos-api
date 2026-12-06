@@ -14,7 +14,6 @@ module.exports = function createGroupRequestsService (app) {
     const Op = db.Sequelize.Op;
     const cosActivities = app.get('cosActivities');
     const emailLib = app.get('email');
-    const getTopicService = () => app.get('topicService');
     const getAccessService = () => app.get('accessService') || app.get('permissionsService');
 
     const Group = models.Group;
@@ -48,11 +47,11 @@ module.exports = function createGroupRequestsService (app) {
         });
 
         let createdRequests = [];
-        const topicService = getTopicService();
+        const accessService = getAccessService();
 
         await db.transaction(async (t) => {
             const createRequestPromises = topics.map(async (request) => {
-                const hasAccess = await topicService._hasPermission(request.topicId, userId, TopicMemberGroup.LEVELS.admin);
+                const hasAccess = await accessService._topicPermission(request.topicId, userId, TopicMemberGroup.LEVELS.admin);
                 if (hasAccess && hasAccess.topic.permissions.level === TopicMemberGroup.LEVELS.admin) {
                     const topicMember = await TopicMemberGroup.findOne({
                         where: {
@@ -195,7 +194,7 @@ module.exports = function createGroupRequestsService (app) {
             throw DomainError.notFound();
         }
 
-        const isTopicAdmin = await getTopicService()._hasPermission(request.topicId, userId, TopicMemberGroup.LEVELS.admin, false);
+        const isTopicAdmin = await getAccessService()._topicPermission(request.topicId, userId, TopicMemberGroup.LEVELS.admin, false);
         const levels = Object.values(TopicMemberGroup.LEVELS);
         const currentIdx = levels.indexOf(request.level);
         const nextIdx = levels.indexOf(level);

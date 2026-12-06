@@ -336,7 +336,7 @@ citizenos-api/
   - [x] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
   - [x] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).
   - [x] Liigutada `cosSignature` ajutised/lõppfailid lokaalselt `FILE_ROOT` kettalt `src/shared/storage/` (S3) peale.
-- [ ] **3.5 `group`:** eemaldada otseviited `voteService` ja `topicService` pihta (`access/public.js` + `queries/groupTopics.query.js`).
+- [x] **3.5 `group`:** eemaldada otseviited `voteService` ja `topicService` pihta (`access/public.js` + `queries/groupTopics.query.js`).
 - [ ] **3.6 `topic`:** koondada teema, Etherpadi ja DOCX-i teenused; liigutada hääletuse/ideekorje kokkuvõtete külgepookimine `queries/topicReadModel.query.js` alla.
 - [ ] **3.7 `activity` + `queries/`:** koondada `activity`, `search`, `stats` ja lugemismudelid.
 - **Verifitseerimine:** ESLint piirireeglid 0 rikkumisega, `npm test` 100% roheline, tsükliliste sõltuvuste kontroll 0 tsükliga (`npx madge --circular src/`).

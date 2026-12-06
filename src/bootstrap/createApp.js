@@ -412,13 +412,17 @@ container.register('votesFacade', votesModule.facade);
 container.register('voteService', votesModule.voteService);
 container.register('cosSignature', votesModule.signingService);
 
+const createGroupModule = require('../domains/group');
+const groupModule = createGroupModule(app);
+container.register('groupFacade', groupModule.facade);
+container.register('groupService', groupModule.groupService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote'];
+const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote', 'group'];
 const SERVICES = [
     'activity',
     'activityLog',
-    'group',
     'permissions',
     'search',
     'topic'

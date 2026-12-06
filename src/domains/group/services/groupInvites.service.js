@@ -723,11 +723,6 @@ module.exports = function createGroupInvitesService (app) {
         });
     };
 
-    const identityService = app.get('identityService');
-    if (identityService && identityService.registerInviteResolver) {
-        identityService.registerInviteResolver('group', findValidGroupInvite);
-    }
-
     return {
         createUserInvites,
         listPendingInvites,
