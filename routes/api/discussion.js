@@ -18,6 +18,8 @@ module.exports = function (app) {
     const topicService = app.get('topicService');
     const discussionService = app.get('discussionService');
 
+    const createCommentHandlers = require('./lib/commentsHandlers');
+
     const commentsService = app.get('commentsService');
     const commentsLib = commentsService({
         parentModel: Discussion,
@@ -27,8 +29,9 @@ module.exports = function (app) {
         contextName: 'Discussion',
         listByTopic: true
     });
+    const commentHandlers = createCommentHandlers(app, commentsLib);
 
-    const isCommentCreator = commentsLib.isCommentCreator();
+    const isCommentCreator = commentHandlers.isCommentCreator();
 
     /**
      * Create a Discussion
@@ -179,44 +182,44 @@ module.exports = function (app) {
         }
     });
 
-    // ─── Comment routes (delegated entirely to commentsLib) ──────────────────────
+    // ─── Comment routes (delegated entirely to commentHandlers) ─────────────────
 
-    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.createComment);
+    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.createComment);
 
-    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), _verifyTopicDiscussion, topicService.isModerator(), commentsLib.listComments);
-    app.get('/api/topics/:topicId/discussions/:discussionId/comments', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), _verifyTopicDiscussion, topicService.isModerator(), commentsLib.listComments);
+    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), _verifyTopicDiscussion, topicService.isModerator(), commentHandlers.listComments);
+    app.get('/api/topics/:topicId/discussions/:discussionId/comments', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), _verifyTopicDiscussion, topicService.isModerator(), commentHandlers.listComments);
 
-    app.delete('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, false, null, true), commentsLib.deleteComment);
+    app.delete('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, false, null, true), commentHandlers.deleteComment);
 
-    app.put('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.updateComment);
+    app.put('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.updateComment);
 
-    app.post(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/reports', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createReport);
+    app.post(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/reports', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.createReport);
 
-    app.get(['/api/topics/:topicId/comments/:commentId/reports/:reportId', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId', '/api/users/:userId/topics/:topicId/comments/:commentId/reports/:reportId', '/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId'], authTokenRestrictedUse, commentsLib.readReport);
+    app.get(['/api/topics/:topicId/comments/:commentId/reports/:reportId', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId', '/api/users/:userId/topics/:topicId/comments/:commentId/reports/:reportId', '/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId'], authTokenRestrictedUse, commentHandlers.readReport);
 
-    app.post('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId/moderate', authTokenRestrictedUse, commentsLib.moderateReport);
+    app.post('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/reports/:reportId/moderate', authTokenRestrictedUse, commentHandlers.moderateReport);
 
-    app.post(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/votes', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/votes'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createVote);
+    app.post(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/votes', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/votes'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.createVote);
 
-    app.get(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/votes', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/votes'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.listVotes);
+    app.get(['/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/votes', '/api/topics/:topicId/discussions/:discussionId/comments/:commentId/votes'], loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.listVotes);
 
-    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/upload', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.admin, false, null, true), commentsLib.uploadCommentAttachment);
+    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/upload', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.admin, false, null, true), commentHandlers.uploadCommentAttachment);
 
-    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/image/upload', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.uploadCommentImage);
+    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/image/upload', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.uploadCommentImage);
 
-    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.createCommentAttachment);
+    app.post('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.createCommentAttachment);
 
-    app.put('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.updateCommentAttachment);
+    app.put('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.updateCommentAttachment);
 
-    app.delete('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), commentsLib.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentsLib.deleteCommentAttachment);
+    app.delete('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), commentHandlers.isCommentCreator(), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.inProgress, Topic.STATUSES.voting, Topic.STATUSES.followUp]), commentHandlers.deleteCommentAttachment);
 
-    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.commentAttachmentsList);
+    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.commentAttachmentsList);
 
-    app.get('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.commentAttachmentsList);
+    app.get('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.commentAttachmentsList);
 
-    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.readAttachment);
+    app.get('/api/users/:userId/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.readAttachment);
 
-    app.get('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.readAttachment);
+    app.get('/api/topics/:topicId/discussions/:discussionId/comments/:commentId/attachments/:attachmentId', topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.readAttachment);
 
     return { isCommentCreator };
 };

@@ -319,7 +319,7 @@ citizenos-api/
 - **Verifitseerimine:** `npm run eslint`, `npm test` (eriti `activity.js`, `auth.js`, `topic-*.js`, `topic-votes.js`, `security-audit.js`, `stability-regression.js`).
 
 ### Faas 2 — Paksude route'ide tühjendamine ja Expressi eemaldamine teenustest
-- [ ] Võtta kasutusele `src/shared/utils/DomainError.js` ja eemaldada Expressi `req`/`res` sõltuvus failidest `services/vote.js` ja `services/comments.js`.
+- [x] Võtta kasutusele `src/shared/utils/DomainError.js` ja eemaldada Expressi `req`/`res` sõltuvus failidest `services/vote.js` ja `services/comments.js`.
 - [ ] Tõsta järelejäänud DB-päringud ja äriloogika route-failidest teenustesse:
   - [ ] `routes/api/group/index.js`, `invites.js`, `members.js` -> `group` teenus + `queries/groupTopics.query.js`
   - [ ] `routes/api/topic/members.js`, `invites.js`, `attachments.js`, `preferences.js`, `reports.js`, `events.js` -> `topic` teenus

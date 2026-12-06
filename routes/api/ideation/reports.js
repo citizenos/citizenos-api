@@ -14,6 +14,8 @@ module.exports = function (app) {
     const IdeaReport = models.IdeaReport;
     const TopicMemberUser = models.TopicMemberUser;
 
+    const createCommentHandlers = require('../lib/commentsHandlers');
+
     const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
     const commentsService = app.get('commentsService');
@@ -26,6 +28,7 @@ module.exports = function (app) {
         contextName: 'Idea',
         listByTopic: false
     });
+    const commentHandlers = createCommentHandlers(app, commentsLib);
 
     /**
      * Idea Reports
@@ -87,11 +90,11 @@ module.exports = function (app) {
         }
     });
 
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createReport);
-    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentsLib.createReport);
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.createReport);
+    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), commentHandlers.createReport);
 
-    app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentsLib.readReport);
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentsLib.readReport);
+    app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentHandlers.readReport);
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId', authTokenRestrictedUse, commentHandlers.readReport);
 
-    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId/moderate', authTokenRestrictedUse, commentsLib.moderateReport);
+    app.post('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/comments/:commentId/reports/:reportId/moderate', authTokenRestrictedUse, commentHandlers.moderateReport);
 };
