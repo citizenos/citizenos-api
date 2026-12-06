@@ -1346,6 +1346,143 @@ if (_isMainTestFile) suite('Auth', function () {
                     assert.equal(redirectUrl, urlLib.getFe('/?'));
                 });
 
+                test('sessionID cookie includes Secure over HTTPS when config.session.cookie omits secure (SameSite=None)', async function () {
+                    const express = require('express');
+                    const session = require('express-session');
+                    const buildSessionConfig = app.get('buildSessionConfig');
+                    assert.isFunction(buildSessionConfig);
+
+                    const baseSessionConfig = {
+                        secret: 'test-session-secret',
+                        resave: false,
+                        saveUninitialized: false,
+                        cookie: {
+                            path: '/api',
+                            httpOnly: true,
+                            maxAge: 1209600,
+                            domain: false,
+                            sameSite: 'None'
+                        }
+                    };
+                    const resolved = buildSessionConfig(baseSessionConfig);
+                    assert.equal(resolved.name, 'sessionID');
+                    assert.equal(resolved.cookie.secure, 'auto');
+                    assert.isUndefined(baseSessionConfig.cookie.secure, 'must not mutate input config.session.cookie');
+                    assert.equal(buildSessionConfig({ secret: 's', cookie: { secure: true } }).cookie.secure, true);
+                    assert.equal(buildSessionConfig({ secret: 's', cookie: { secure: false, sameSite: 'None' } }).cookie.secure, 'auto');
+
+                    const miniApp = express();
+                    miniApp.set('trust proxy', 1);
+                    miniApp.use(session(resolved));
+                    miniApp.get('/api/auth/test-oauth', function (req, res) {
+                        req.session.oauthState = 'abc';
+                        res.redirect('https://accounts.google.com/');
+                    });
+
+                    const httpsRes = await request(miniApp)
+                        .get('/api/auth/test-oauth')
+                        .set('X-Forwarded-Proto', 'https')
+                        .expect(302);
+                    const httpsCookie = (httpsRes.headers['set-cookie'] || []).find((c) => c.startsWith('sessionID='));
+                    assert.isDefined(httpsCookie, 'HTTPS request must set sessionID cookie');
+                    assert.include(httpsCookie, '; Secure');
+                    assert.include(httpsCookie, 'SameSite=None');
+
+                    const httpRes = await request(miniApp)
+                        .get('/api/auth/test-oauth')
+                        .expect(302);
+                    const httpCookie = (httpRes.headers['set-cookie'] || []).find((c) => c.startsWith('sessionID='));
+                    assert.isDefined(httpCookie, 'HTTP request must set sessionID cookie');
+                    assert.notInclude(httpCookie, '; Secure');
+                });
+
+                test('GET /api/auth/google and /api/auth/facebook set Secure sessionID cookie over HTTPS with state param', async function () {
+                    for (const provider of ['google', 'facebook']) {
+                        const res = await request(app)
+                            .get(`/api/auth/${provider}`)
+                            .set('X-Forwarded-Proto', 'https')
+                            .query({ redirectSuccess: urlLib.getFe('/en') })
+                            .expect(302);
+
+                        const state = new URL(res.headers.location).searchParams.get('state');
+                        assert.isString(state);
+                        assert.isAbove(state.length, 0);
+
+                        const sessionCookie = (res.headers['set-cookie'] || []).find((c) => c.startsWith('sessionID='));
+                        assert.isDefined(sessionCookie, `${provider} must set sessionID cookie`);
+                        assert.include(sessionCookie, 'Path=/api');
+                        assert.include(sessionCookie, 'HttpOnly');
+                        assert.include(sessionCookie, '; Secure');
+                    }
+                });
+
+                test('GET /api/auth/google/callback rejects missing sessionID cookie and authenticates when sessionID + state match', async function () {
+                    const initRes = await request(app)
+                        .get('/api/auth/google')
+                        .set('X-Forwarded-Proto', 'https')
+                        .query({ redirectSuccess: urlLib.getFe('/en') })
+                        .expect(302);
+
+                    const state = new URL(initRes.headers.location).searchParams.get('state');
+                    const initCookies = initRes.headers['set-cookie'] || [];
+                    const sessionCookie = initCookies.find((c) => c.startsWith('sessionID='));
+                    const authStateCookie = initCookies.find((c) => c.startsWith('cos.authState='));
+                    assert.isDefined(sessionCookie);
+                    assert.isDefined(authStateCookie);
+
+                    const sessionCookiePair = sessionCookie.split(';')[0];
+                    const authStateCookiePair = authStateCookie.split(';')[0];
+
+                    // Without sessionID cookie (reproducing browser dropping SameSite=None without Secure), callback fails back to login
+                    const failRes = await request(app)
+                        .get('/api/auth/google/callback')
+                        .set('X-Forwarded-Proto', 'https')
+                        .query({ state, code: 'mock-auth-code' })
+                        .expect(302);
+                    assert.equal(failRes.headers.location, urlLib.getFe('/account/login'));
+
+                    const passport = app.get('passport');
+                    const googleStrategy = passport._strategy('google');
+                    const origGetAccessToken = googleStrategy._oauth2.getOAuthAccessToken;
+                    const origUserProfile = googleStrategy.userProfile;
+                    const mockEmail = `oauth_test_${uuid.v4()}@test.ee`;
+
+                    googleStrategy._oauth2.getOAuthAccessToken = function (code, params, callback) {
+                        return callback(null, 'mock-access-token', null, {});
+                    };
+                    googleStrategy.userProfile = function (accessToken, callback) {
+                        return callback(null, {
+                            id: 'google-test-' + uuid.v4(),
+                            displayName: 'OAuth Test User',
+                            emails: [{ value: mockEmail, verified: true }]
+                        });
+                    };
+
+                    try {
+                        const cbRes = await request(app)
+                            .get('/api/auth/google/callback')
+                            .set('X-Forwarded-Proto', 'https')
+                            .set('Cookie', `${sessionCookiePair}; ${authStateCookiePair}`)
+                            .query({ state, code: 'mock-auth-code' })
+                            .expect(302);
+                        assert.equal(cbRes.headers.location, urlLib.getFe('/en'));
+
+                        const authCookie = (cbRes.headers['set-cookie'] || []).find((c) => c.startsWith(`${config.session.name}=`));
+                        assert.isDefined(authCookie, 'Callback must set auth JWT cookie');
+                        const authCookiePair = authCookie.split(';')[0];
+
+                        const statusRes = await request(app)
+                            .get('/api/auth/status')
+                            .set('X-Forwarded-Proto', 'https')
+                            .set('Cookie', authCookiePair)
+                            .expect(200);
+                        assert.equal(statusRes.body.data.email, mockEmail);
+                    } finally {
+                        googleStrategy._oauth2.getOAuthAccessToken = origGetAccessToken;
+                        googleStrategy.userProfile = origUserProfile;
+                    }
+                });
+
             });
 
         });

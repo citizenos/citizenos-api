@@ -357,9 +357,18 @@ const cosApiKey = config.api.key;
 if (!cosApiKey) {
     throw new Error('Invalid configuration! Missing required value for "api.key". Must be something unique.');
 }
-//const sessionConfig = JSON.parse(JSON.stringify(config.session));
-const sessionConfig = Object.assign({}, config.session);
-sessionConfig.name = 'sessionID';
+const buildSessionConfig = function (baseSessionConfig) {
+    const cfg = Object.assign({}, baseSessionConfig);
+    cfg.name = 'sessionID';
+    cfg.cookie = Object.assign({}, baseSessionConfig.cookie, {
+        secure: baseSessionConfig.cookie?.secure === true ? true : 'auto'
+    });
+
+    return cfg;
+};
+app.set('buildSessionConfig', buildSessionConfig);
+
+const sessionConfig = buildSessionConfig(config.session);
 if (app.get('env') === 'production' && !sessionConfig.store) {
     logger.warn('express-session is using MemoryStore in production; configure rateLimit.storageType="redis" to use RedisStore.');
 }
