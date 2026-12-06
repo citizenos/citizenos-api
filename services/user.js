@@ -19,7 +19,7 @@ module.exports = function (app) {
     const cosUpload = app.get('cosUpload');
     const validator = app.get('validator');
     const urlLib = app.get('urlLib');
-    const webEid = app.get('webEid');
+    const getEid = () => app.get('eid');
     const redisCache = app.get('redisCache') || app.get('redis');
     const getAuthHelpers = () => app.get('authHelpers');
 
@@ -326,7 +326,7 @@ module.exports = function (app) {
             let personalInfo;
             if ([UserConnection.CONNECTION_IDS.esteid, UserConnection.CONNECTION_IDS.smartid].indexOf(connection) > -1) {
                 const headerCert = req.headers['x-ssl-client-cert'];
-                const authHelpers = getAuthHelpers();
+                const eid = getEid();
                 if (headerCert && (config.services.idCard || config.services?.trustClientCertHeader !== true)) {
                     logger.error('X-SSL-Client-Cert header is not allowed unless trusted proxy certificate verification is explicitly enabled.');
                     const error = new Error('X-SSL-Client-Cert header is not allowed when ID-card proxy service is enabled.');
@@ -342,9 +342,9 @@ module.exports = function (app) {
                 if (cert) {
                     try {
                         if (headerCert && cert === headerCert) {
-                            personalInfo = await webEid.verifyHeaderCert(headerCert);
+                            personalInfo = await eid.webEid.verifyHeaderCert(headerCert);
                         } else {
-                            personalInfo = await webEid.verifyWebEidAuthToken(req, res, {
+                            personalInfo = await eid.webEid.verifyWebEidAuthToken(req, res, {
                                 ...req.body,
                                 unverifiedCertificate: req.body?.unverifiedCertificate || cert
                             });
@@ -356,9 +356,9 @@ module.exports = function (app) {
                         throw e;
                     }
                 } else if (token.indexOf('.') === -1) {
-                    personalInfo = await authHelpers.getIdCardCertStatus(res, token, null, req);
+                    personalInfo = await eid.getIdCardCertStatus(res, token, null, req);
                 } else {
-                    personalInfo = await authHelpers.getAuthReqStatus(connection, token, timeoutMs);
+                    personalInfo = await eid.getAuthReqStatus(connection, token, timeoutMs);
                 }
 
                 if (personalInfo === 'RUNNING') {

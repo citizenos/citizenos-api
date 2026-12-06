@@ -3,9 +3,11 @@
 module.exports = function (app) {
     const logger = app.get('logger');
     const cryptoLib = app.get('cryptoLib');
-    const smartId = app.get('smartId');
-    const mobileId = app.get('mobileId');
-    const webEid = app.get('webEid');
+    const eid = app.get('eid');
+    const smartId = eid.smartId;
+    const mobileId = eid.mobileId;
+    const webEid = eid.webEid;
+    const { getAuthReqStatus, getIdCardCert } = eid;
     const config = app.get('config');
     const models = app.get('models');
     const jwt = app.get('jwt');
@@ -15,8 +17,6 @@ module.exports = function (app) {
     const UserConnection = models.UserConnection;
     const {
         getUserByPersonalId,
-        getAuthReqStatus,
-        getIdCardCert,
         setAuthCookie
     } = authService;
 

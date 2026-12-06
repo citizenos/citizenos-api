@@ -7,8 +7,9 @@ module.exports = function (app) {
     const config = app.get('config');
     const cryptoLib = app.get('cryptoLib');
     const crypto = app.get('crypto');
-    const smartId = app.get('smartId');
-    const mobileId = app.get('mobileId');
+    const smartId = app.get('eid')?.smartId || app.get('smartId');
+    const mobileId = app.get('eid')?.mobileId || app.get('mobileId');
+    const certTrust = app.get('eid')?.certTrust || app.get('certTrust');
     const jwt = app.get('jwt');
     const cosJwt = app.get('cosJwt');
     const urlLib = app.get('urlLib');
@@ -206,7 +207,7 @@ module.exports = function (app) {
             } else if (signingMethod === Vote.SIGNING_METHODS.idCard) {
                 const issuers = config.services?.signature?.certificates?.issuers || config.services?.mobileId?.issuers || config.services?.smartId?.issuers;
                 await require('mobiil-id-rest/dist/validator').validateCert(certificate, issuers, 'hex');
-                app.get('certTrust').verifyCertificateChain(certificate, 'hex');
+                certTrust.verifyCertificateChain(certificate, 'hex');
                 certificateInfo = {
                     certificate: certificate,
                     format: 'der'

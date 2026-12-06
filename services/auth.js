@@ -2,20 +2,16 @@
 
 module.exports = function (app) {
     const logger = app.get('logger');
-    const cryptoLib = app.get('cryptoLib');
-    const smartId = app.get('smartId');
-    const mobileId = app.get('mobileId');
     const urlLib = app.get('urlLib');
     const jwt = app.get('jwt');
     const querystring = app.get('querystring');
-    const superagent = app.get('superagent');
     const config = app.get('config');
     const models = app.get('models');
     const db = models.sequelize;
     const Op = db.Sequelize.Op;
     const cosActivities = app.get('cosActivities');
-    const webEid = app.get('webEid');
     const redisCache = app.get('redisCache') || app.get('redis');
+    const getEid = () => app.get('eid');
 
     const {
         setResetPasswordToken,
@@ -464,84 +460,9 @@ module.exports = function (app) {
         }
     };
 
-    const getAuthReqStatus = async (authType, token, timeoutMs) => {
-        const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
-        const loginFlowData = cryptoLib.decrypt(config.session.secret, tokenData.sessionDataEncrypted);
-        let authLib, defaultErrorMessage;
-        switch (authType) {
-            case UserConnection.CONNECTION_IDS.smartid:
-                authLib = smartId;
-                defaultErrorMessage = 'USER_REFUSED';
-                break;
-            case UserConnection.CONNECTION_IDS.esteid:
-                authLib = mobileId;
-                defaultErrorMessage = 'USER_CANCELLED';
-                break;
-        }
-        const response = authLib ? await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs) : null;
-        if (!authLib) {
-            throw new Error('Authentication provider is not configured');
-        }
-        if (response.error) {
-            throw new Error(response.error, response.error.code);
-        } else if (response.state === 'RUNNING') {
-            return response.state;
-        } else if (response.state === 'COMPLETE') {
-            switch (response.result.endResult || response.result) {
-                case 'OK': {
-                    let personalInfo = response.personalInfo || (response.result && response.result.documentNumber ? response.result : response.attributes);
-                    if (response.attributes) {
-                        personalInfo = Object.assign({}, personalInfo, response.attributes);
-                    }
-                    if (response.result && response.result.documentNumber) {
-                        personalInfo = Object.assign({}, personalInfo, { documentNumber: response.result.documentNumber });
-                    }
-                    if (!personalInfo.pid && personalInfo.documentNumber) {
-                        personalInfo.pid = personalInfo.documentNumber;
-                    }
-
-                    if (loginFlowData.userId) {
-                        personalInfo.userId = loginFlowData.userId;
-                    }
-                    return personalInfo;
-                }
-                default:
-                    throw new Error(response.result?.endResult || response.result || defaultErrorMessage);
-            }
-        }
-    };
-
-    const getIdCardCert = async (res, token) => {
-        try {
-            const idReq = await superagent.get(config.services.idCard.serviceUrl)
-                .query({ token })
-                .set('X-API-KEY', config.services.idCard.apiKey);
-
-            return idReq.body.data.user;
-        } catch (error) {
-            if (error?.response?.body?.status?.message) {
-                const err = new Error(error.response.body.status.message, { cause: error });
-                err.name = 'ValidationError';
-                err.status = 400;
-                throw err;
-            }
-            if (error instanceof Error) {
-                throw error;
-            }
-            throw new Error(String(error), { cause: error });
-        }
-    };
-
-    const getIdCardCertStatus = async (res, token, cert, req) => {
-        if (cert) {
-            if (req && req.body && req.body.unverifiedCertificate === cert) {
-                return webEid.verifyWebEidAuthToken(req, res, req.body);
-            }
-            return webEid.verifyHeaderCert(cert);
-        } else {
-            return getIdCardCert(res, token);
-        }
-    };
+    const getAuthReqStatus = (...args) => getEid().getAuthReqStatus(...args);
+    const getIdCardCert = (...args) => getEid().getIdCardCert(...args);
+    const getIdCardCertStatus = (...args) => getEid().getIdCardCertStatus(...args);
 
     const authService = {
         COOKIE_NAME_COS_AUTH_STATE,
