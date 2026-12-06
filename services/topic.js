@@ -3,6 +3,10 @@
 const _ = require('lodash');
 const createTopicMembersService = require('../src/domains/topic/services/topicMembers.service');
 const createTopicInvitesService = require('../src/domains/topic/services/topicInvites.service');
+const createTopicAttachmentsService = require('../src/domains/topic/services/topicAttachments.service');
+const createTopicPreferencesService = require('../src/domains/topic/services/topicPreferences.service');
+const createTopicReportsService = require('../src/domains/topic/services/topicReports.service');
+const createTopicEventsService = require('../src/domains/topic/services/topicEvents.service');
 
 module.exports = function (app) {
     try {
@@ -2165,6 +2169,10 @@ module.exports = function (app) {
 
         const topicMembersService = createTopicMembersService(app, { getById });
         const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
+        const topicAttachmentsService = createTopicAttachmentsService(app, { getById, getTopicAttachments });
+        const topicPreferencesService = createTopicPreferencesService(app, { getById, addUserAsMember });
+        const topicReportsService = createTopicReportsService(app, { getById });
+        const topicEventsService = createTopicEventsService(app);
 
         return {
             LEVELS: TopicMemberUser.LEVELS,
@@ -2196,7 +2204,11 @@ module.exports = function (app) {
             hasPermissionModerator,
             _hasPermission,
             ...topicMembersService,
-            ...topicInvitesService
+            ...topicInvitesService,
+            ...topicAttachmentsService,
+            ...topicPreferencesService,
+            ...topicReportsService,
+            ...topicEventsService
         };
     } catch (err) {
         console.error('Error initializing TopicService:', err);
