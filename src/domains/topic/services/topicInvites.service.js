@@ -908,6 +908,22 @@ module.exports = function createTopicInvitesService (app, { getById, _hasPermiss
         return resObject;
     };
 
+    const findValidTopicInvite = async function (inviteId, userId) {
+        return await TopicInviteUser.findOne({
+            where: {
+                id: inviteId,
+                userId,
+                deletedAt: null,
+                expiresAt: { [Op.gt]: new Date() }
+            }
+        });
+    };
+
+    const identityService = app.get('identityService');
+    if (identityService && identityService.registerInviteResolver) {
+        identityService.registerInviteResolver('topic', findValidTopicInvite);
+    }
+
     return {
         createTopicUserInvites,
         listPendingTopicInvites,
@@ -917,6 +933,7 @@ module.exports = function createTopicInvitesService (app, { getById, _hasPermiss
         acceptTopicInvite,
         getTopicByJoinToken,
         joinTopicByToken,
-        joinPublicTopic
+        joinPublicTopic,
+        findValidTopicInvite
     };
 };

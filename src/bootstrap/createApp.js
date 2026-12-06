@@ -380,12 +380,20 @@ app.set('middleware.asyncMiddleware', require('../../libs/middleware/asyncMiddle
 // Bot header logger
 app.use(require('../../libs/middleware/botHeaderLogger'));
 
+const createIdentityModule = require('../domains/identity');
+const identityModule = createIdentityModule(app);
+container.register('identityService', identityModule.facade);
+container.register('authService', identityModule.authService);
+container.register('authHelpers', identityModule.authService);
+container.register('userService', identityModule.userService);
+container.register('partnerService', identityModule.partnerService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
+const MIGRATED_SERVICES = ['auth', 'user'];
 const SERVICES = [
     'activity',
     'activityLog',
-    'auth',
     'comments',
     'discussion',
     'group',
@@ -393,19 +401,16 @@ const SERVICES = [
     'permissions',
     'search',
     'topic',
-    'user',
     'vote'
 ];
 const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
-    .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')));
+    .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')) && !MIGRATED_SERVICES.includes(path.basename(f, '.js')));
 if (unlistedServices.length) {
     throw new Error('Services missing from SERVICES list in createApp.js: ' + unlistedServices.join(', '));
 }
 SERVICES.forEach(function (name) {
     container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
-// Alias formerly set as a hidden side effect inside services/auth.js
-container.register('authHelpers', container.get('authService'));
 
 const groupTopicsQuery = require('../queries/groupTopics.query')(app);
 container.register('groupTopicsQuery', groupTopicsQuery);

@@ -712,12 +712,29 @@ module.exports = function createGroupInvitesService (app) {
         return { created: true, member: createdMember };
     };
 
+    const findValidGroupInvite = async function (inviteId, userId) {
+        return await GroupInviteUser.findOne({
+            where: {
+                id: inviteId,
+                userId,
+                deletedAt: null,
+                expiresAt: { [Op.gt]: new Date() }
+            }
+        });
+    };
+
+    const identityService = app.get('identityService');
+    if (identityService && identityService.registerInviteResolver) {
+        identityService.registerInviteResolver('group', findValidGroupInvite);
+    }
+
     return {
         createUserInvites,
         listPendingInvites,
         getInvite,
         updateInviteLevel,
         deleteInvite,
-        acceptInvite
+        acceptInvite,
+        findValidGroupInvite
     };
 };
