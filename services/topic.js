@@ -1,6 +1,8 @@
 'use strict';
 
 const _ = require('lodash');
+const createTopicMembersService = require('../src/domains/topic/services/topicMembers.service');
+const createTopicInvitesService = require('../src/domains/topic/services/topicInvites.service');
 
 module.exports = function (app) {
     try {
@@ -2161,7 +2163,14 @@ module.exports = function (app) {
             };
         };
 
+        const topicMembersService = createTopicMembersService(app, { getById });
+        const topicInvitesService = createTopicInvitesService(app, { getById, _hasPermission });
+
         return {
+            LEVELS: TopicMemberUser.LEVELS,
+            GROUP_LEVELS: TopicMemberGroup.LEVELS,
+            STATUSES: Topic.STATUSES,
+            VISIBILITY: Topic.VISIBILITY,
             getById,
             getWithMembers,
             getWithVote,
@@ -2185,7 +2194,9 @@ module.exports = function (app) {
             hasVisibility,
             isModerator,
             hasPermissionModerator,
-            _hasPermission
+            _hasPermission,
+            ...topicMembersService,
+            ...topicInvitesService
         };
     } catch (err) {
         console.error('Error initializing TopicService:', err);
