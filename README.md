@@ -1,7 +1,16 @@
 # CitizenOS-API
 
 * CitizenOS API - https://api.citizenos.com
-* Documentation - http://api.citizenos.com/documentation
+* Interactive API Docs (dev/test) - http://api.citizenos.com/documentation
+
+## Documentation
+
+* [Documentation Hub & System Context](docs/index.md)
+* [System & Application Architecture](docs/architecture.md)
+* [Domain Catalog & Bounded Context Map](docs/domains/index.md)
+* [Data Model & ER Diagrams](docs/data-model.md)
+* [Security, Configuration & Operations](docs/security-and-operations.md)
+* [Domain Glossary (CONTEXT.md)](CONTEXT.md)
 
 **TOC:**
 
