@@ -5,11 +5,16 @@
  * Dispatches activity notifications post-commit without coupling cosActivities directly to notifications.
  *
  * @param {object} app Express app
+ * @param {object} [deps] Optional injected dependencies
+ * @param {object} [deps.notifications] Notifications service instance
  * @returns {Function} Unsubscribe function
  */
-module.exports = function registerNotificationsSubscriber(app) {
+module.exports = function registerNotificationsSubscriber (app, { notifications } = {}) {
     const eventBus = app.get('eventBus');
-    const getNotifications = () => app.get('notifications');
+    if (!eventBus || typeof eventBus.subscribe !== 'function') {
+        return () => {};
+    }
+    const getNotifications = () => notifications || app.get('notifications');
 
     return eventBus.subscribe('activity.recorded', async (envelope) => {
         const activity = envelope?.payload?.activity;
@@ -17,9 +22,9 @@ module.exports = function registerNotificationsSubscriber(app) {
             return;
         }
 
-        const notifications = getNotifications();
-        if (notifications && typeof notifications.sendActivityNotifications === 'function') {
-            return notifications.sendActivityNotifications(activity);
+        const resolvedNotifications = getNotifications();
+        if (resolvedNotifications && typeof resolvedNotifications.sendActivityNotifications === 'function') {
+            return resolvedNotifications.sendActivityNotifications(activity);
         }
     });
 };

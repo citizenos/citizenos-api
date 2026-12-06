@@ -32,7 +32,6 @@ const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('../../swagger.json');
 const Busboy = require('busboy');
 const StreamUpload = require('stream_upload');
-const notifications = require('../../libs/notifications');
 const SlowDown = require('express-slow-down');
 const rateLimit = require('express-rate-limit')
 
@@ -263,9 +262,6 @@ container.register('permissionsService', accessService);
 const eventBus = require('./eventBus')(app);
 container.register('eventBus', eventBus);
 
-app.set('notifications', notifications(app));
-require('../domains/activity/subscribers/notifications.subscriber')(app);
-app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
 app.set('util', require('../../libs/util'));
 app.set('cosJwt', require('../../libs/cosJwt')(app));
@@ -291,7 +287,15 @@ config.email.layout = config.email.layout || path.join(EMAIL_TEMPLATE_ROOT, 'lay
 const mail = require('../shared/mail')(app);
 container.register('mail', mail);
 container.register('emailClient', mail.emailClient);
-app.set('email', require('../../libs/email')(app));
+
+const createActivityModule = require('../domains/activity');
+const activityModule = createActivityModule(app);
+container.register('activityFacade', activityModule.facade);
+container.register('activityService', activityModule.activityService);
+container.register('activityLogService', activityModule.activityLogService);
+container.register('cosActivities', activityModule.cosActivitiesService);
+container.register('notifications', activityModule.notificationsService);
+container.register('email', activityModule.emailComposerService);
 
 // Authentication with Passport - http://passportjs.org/guide/
 const passport = require('passport');
@@ -422,13 +426,8 @@ container.register('groupService', groupModule.groupService);
 
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const MIGRATED_SERVICES = ['auth', 'user', 'comments', 'discussion', 'ideation', 'vote', 'group', 'topic'];
-const SERVICES = [
-    'activity',
-    'activityLog',
-    'permissions',
-    'search'
-];
+const MIGRATED_SERVICES = ['activity', 'activityLog', 'auth', 'comments', 'discussion', 'group', 'ideation', 'permissions', 'search', 'topic', 'user', 'vote'];
+const SERVICES = [];
 const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
     .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')) && !MIGRATED_SERVICES.includes(path.basename(f, '.js')));
 if (unlistedServices.length) {
@@ -437,6 +436,10 @@ if (unlistedServices.length) {
 SERVICES.forEach(function (name) {
     container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
+
+const searchQuery = require('../queries/search.query')(app);
+container.register('searchQuery', searchQuery);
+container.register('searchService', searchQuery);
 
 const topicReadModelQuery = require('../queries/topicReadModel.query')(app);
 container.register('topicReadModelQuery', topicReadModelQuery);
