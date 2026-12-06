@@ -66,6 +66,15 @@ export default [
     },
     ...domainBoundaryConfigs,
     {
+        files: ["routes/**/*.js"],
+        rules: {
+            "no-restricted-syntax": ["error", {
+                selector: "CallExpression[callee.object.name='app'][callee.property.name='get'][arguments.0.value='models']",
+                message: "Routes must not access models directly via app.get('models'); delegate to a domain service or query module (Phase 2 modularization rule)."
+            }]
+        }
+    },
+    {
         files: ["**/*.mjs"],
         languageOptions: {
             sourceType: "module"

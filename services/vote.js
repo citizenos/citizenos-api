@@ -16,6 +16,8 @@ module.exports = function (app) {
     const cosJwt = app.get('cosJwt');
     const urlLib = app.get('urlLib');
     const util = app.get('util');
+    const emailLib = app.get('email');
+    const moment = app.get('moment') || require('moment');
 
     const getAuthHelpers = () => app.get('authHelpers');
     const models = app.get('models');
@@ -2111,6 +2113,56 @@ module.exports = function (app) {
         });
     };
 
+    const sendPendingVoteReminders = async function () {
+        try {
+            const votes = await Vote.findAll({
+                where: {
+                    reminderTime: {
+                        [Op.lte]: new Date()
+                    },
+                    [Op.or]: [
+                        { endsAt: { [Op.gt]: new Date() } },
+                        { endsAt: null }
+                    ],
+                    reminderSent: null
+                }
+            });
+
+            const accessService = getAccessService();
+
+            for (const vote of votes) {
+                const [claimed] = await Vote.update(
+                    { reminderSent: moment() },
+                    { where: { id: vote.id, reminderSent: null } }
+                );
+                if (!claimed) continue;
+
+                const topicVote = await TopicVote.findOne({ where: { voteId: vote.id } });
+                if (!topicVote) continue;
+
+                const allMembers = await accessService.getEffectiveTopicMembers(topicVote.topicId);
+                const votedRows = await VoteList.findAll({
+                    where: { voteId: vote.id },
+                    attributes: ['userId'],
+                    raw: true
+                });
+                const votedUserIds = new Set(votedRows.map((r) => r.userId));
+                const users = allMembers.filter((u) => !votedUserIds.has(u.id));
+
+                const voteResult = await getVoteResults(vote.id);
+                vote.votersCount = 0;
+                if (voteResult.length) {
+                    vote.votersCount = voteResult[0].votersCount;
+                }
+                if (users && users.length) {
+                    await emailLib.sendVoteReminder(users, vote, topicVote.topicId);
+                }
+            }
+        } catch (err) {
+            logger.error('Cron error', err);
+        }
+    };
+
     return {
         AUTH_TYPES: Vote.AUTH_TYPES,
         createTopicVote,
@@ -2118,6 +2170,7 @@ module.exports = function (app) {
         readPublicTopicVote,
         updateTopicVote,
         getUserVoteContainer,
+        sendPendingVoteReminders,
         handleTopicVotePreconditions,
         handleTopicVoteHard,
         handleTopicVoteSoft,

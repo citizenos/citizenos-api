@@ -10,9 +10,6 @@ module.exports = function (app) {
     const util = app.get('util');
     const config = app.get('config');
     const passport = app.get('passport');
-    const models = app.get('models');
-    const db = models.sequelize;
-    const Op = db.Sequelize.Op;
     const jwt = app.get('jwt');
     const querystring = app.get('querystring');
     const urlLib = app.get('urlLib');
@@ -22,12 +19,6 @@ module.exports = function (app) {
     const rateLimiter = app.get('rateLimiter');
     const expressRateLimitInput = app.get('middleware.expressRateLimitInput');
     const authService = app.get('authService');
-
-    const User = models.User;
-    const UserConnection = models.UserConnection;
-    const UserConsent = models.UserConsent;
-    const Partner = models.Partner;
-    const TokenRevocation = models.TokenRevocation;
 
     const {
         COOKIE_NAME_OPENID_AUTH_STATE,
@@ -39,11 +30,17 @@ module.exports = function (app) {
         setAuthCookie,
         clearSessionCookies,
         formatUserData,
-        findValidInvite,
-        createLocalUserWithConnection,
         updatePasswordAndInvalidateSessions,
         issuePasswordResetCode,
-        validateAndConsumeResetCode
+        validateAndConsumeResetCode,
+        getPartnerById,
+        findUserById,
+        findUserByEmail,
+        findUserByEmailAndResetCode,
+        signupLocalUser,
+        verifyEmailByCode,
+        hasUserConsent,
+        issueOpenIdTokens
     } = authService;
 
     app.post('/api/auth/signup', rateLimiter(100), asyncMiddleware(async function (req, res) {
@@ -56,85 +53,33 @@ module.exports = function (app) {
         const preferences = req.body.preferences;
         const inviteId = req.body.inviteId;
         const termsVersion = req.body.termsVersion;
-        let termsAcceptedAt = null;
-        let inviteClaimed = false;
 
-        if (termsVersion) {
-            termsAcceptedAt = new Date();
+        const result = await signupLocalUser({
+            email,
+            password,
+            name,
+            company,
+            language,
+            preferences,
+            inviteId,
+            termsVersion,
+            ip: req.ip,
+            action: req.method + ' ' + req.path
+        });
+
+        if (result.status === 'claimed') {
+            setAuthCookie(req, res, result.user.id);
+            return res.ok({ user: formatUserData(result.user), redirectSuccess });
         }
 
-        let user = await User
-            .findOne({
-                where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
-                include: [UserConnection]
-            });
-
-        if (user) {
-            // IF password is null, the User was created through an invite. Require a valid, active inviteId for immediate account claiming.
-            if (!user.password && user.source === User.SOURCES.citizenos && !user.UserConnections.length) {
-                let validInvite = null;
-                if (inviteId && typeof inviteId === 'string' && validator.isUUID(inviteId, 4)) {
-                    validInvite = await findValidInvite(inviteId, user.id);
-                }
-
-                if (validInvite) {
-                    let fields = ['password', 'name', 'company', 'language', 'emailIsVerified'];
-                    if (termsVersion && termsAcceptedAt) {
-                        user.termsVersion = termsVersion;
-                        user.termsAcceptedAt = termsAcceptedAt;
-                        fields = fields.concat(['termsVersion', 'termsAcceptedAt']);
-                    }
-                    user.emailIsVerified = true;
-                    user.password = password;
-                    user.name = name || user.name;
-                    user.company = company || user.company;
-                    user.language = language || user.language;
-                    await user.save({ fields });
-                    inviteClaimed = true;
-                } else {
-                    const token = jwt.sign({ redirectSuccess }, config.session.privateKey, { algorithm: config.session.algorithm, expiresIn: '7d' });
-                    await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
-                    return res.ok(`Check your email ${email} to verify your account.`);
-                }
-            } else {
-                // Email address is already in use.
-                return res.ok(`Check your email ${email} to verify your account.`);
-            }
-        } else {
-            ({ user } = await createLocalUserWithConnection(
-                {
-                    name,
-                    email,
-                    password,
-                    company,
-                    language,
-                    termsVersion,
-                    termsAcceptedAt,
-                    preferences
-                },
-                {
-                    ip: req.ip,
-                    action: req.method + ' ' + req.path
-                }
-            ));
+        if (result.status === 'verify_existing' || result.status === 'verify_new') {
+            const token = jwt.sign({ redirectSuccess }, config.session.privateKey, { algorithm: config.session.algorithm, expiresIn: '7d' });
+            await emailLib.sendAccountVerification(result.user.email, result.user.emailVerificationCode, token);
+            const responseEmail = result.status === 'verify_new' ? result.user.email : email;
+            return res.ok(`Check your email ${responseEmail} to verify your account.`);
         }
 
-        if (user) {
-            if (user.emailIsVerified && inviteClaimed) {
-                setAuthCookie(req, res, user.id);
-                return res.ok({ user: formatUserData(user), redirectSuccess });
-            } else {
-                const tokenData = {
-                    redirectSuccess
-                };
-
-                const token = jwt.sign(tokenData, config.session.privateKey, { algorithm: config.session.algorithm, expiresIn: '7d' });
-                await emailLib.sendAccountVerification(user.email, user.emailVerificationCode, token);
-                return res.ok(`Check your email ${user.email} to verify your account.`);
-            }
-        } else {
-            return res.ok(`Check your email ${user.email} to verify your account.`);
-        }
+        return res.ok(`Check your email ${email} to verify your account.`);
     }));
 
     /**
@@ -177,31 +122,12 @@ module.exports = function (app) {
         }
 
         try {
-            const user = await User.findOne({
-                where: {
-                    emailVerificationCode: code
-                }
-            });
-
-            const { id, emailIsVerified } = user;
-
-            const result = await User
-                .update(
-                    {
-                        emailIsVerified: true
-                    },
-                    {
-                        where: { emailVerificationCode: code },
-                        limit: 1,
-                        validate: false,
-                        returning: true
-                    }
-                );
-            if (result && result.length && !result[1] && !result[1].length) {
-                logger.warn('Email verification ended up updating 0 rows. Hackers or new verification code has been generated in between?');
-
+            const verified = await verifyEmailByCode(code);
+            if (!verified) {
                 return res.redirect(302, redirectSuccess + '?error=emailVerificationFailed');
             }
+
+            const { id, emailIsVerified } = verified;
 
             if (getStateCookie(req, COOKIE_NAME_OPENID_AUTH_STATE)) {
                 return res.redirect(urlLib.getApi('/api/auth/openid/authorize'));
@@ -223,12 +149,7 @@ module.exports = function (app) {
         const currentPassword = req.body.currentPassword;
         const newPassword = req.body.newPassword;
 
-        const user = await User
-            .findOne({
-                where: {
-                    id: req.user.userId
-                }
-            });
+        const user = await findUserById(req.user.userId);
 
         if (!user || !cryptoLib.verifyPassword(currentPassword, user.password)) {
             return res.badRequest('Invalid email or new password.');
@@ -248,9 +169,7 @@ module.exports = function (app) {
             return res.badRequest({ email: 'Invalid email' });
         }
 
-        const user = await User.findOne({
-            where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email))
-        });
+        const user = await findUserByEmail(email);
 
         if (!user) {
             return res.ok('Success! Please check your email :email to complete your password recovery.'.replace(':email', email));
@@ -274,14 +193,7 @@ module.exports = function (app) {
         const password = req.body.password;
         const passwordResetCode = req.body.passwordResetCode;
 
-        const user = await User.findOne({
-            where: {
-                [Op.and]: [
-                    db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
-                    db.where(db.col('passwordResetCode'), passwordResetCode)
-                ]
-            }
-        });
+        const user = await findUserByEmailAndResetCode(email, passwordResetCode);
 
         const isValidCode = await validateAndConsumeResetCode(user, passwordResetCode);
         if (!isValidCode) {
@@ -301,11 +213,7 @@ module.exports = function (app) {
      * @deprecated Use GET /api/users/self instead.
      */
     app.get('/api/auth/status', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
-        const user = await User.findOne({
-            where: {
-                id: req.user.userId
-            }
-        });
+        const user = await findUserById(req.user.userId);
 
         if (!user) {
             await clearSessionCookies(req, res);
@@ -344,12 +252,7 @@ module.exports = function (app) {
             return res.status(400).send('Invalid or missing "client_id" parameter value.');
         }
 
-        Partner
-            .findOne({
-                where: {
-                    id: clientId
-                }
-            })
+        getPartnerById(clientId)
             .then(function (partner) {
                 if (!partner || !partner.website || !partner.redirectUriRegexp) {
                     return res.status(400).send('Invalid partner configuration. Please contact system administrator.');
@@ -409,45 +312,14 @@ module.exports = function (app) {
                 }
 
                 if (req.user && req.user.userId) {
-                    return UserConsent
-                        .count({
-                            where: {
-                                userId: req.user.userId,
-                                partnerId: clientId
-                            }
-                        })
-                        .then(function (count) {
-                            if (count) {
-                                const tokenRecord = TokenRevocation.build();
-                                const accessToken = jwt.sign(
-                                    {
-                                        id: req.user.userId,
-                                        userId: req.user.userId,
-                                        partnerId: clientId,
-                                        tokenId: tokenRecord.tokenId,
-                                        issuedAtMs: Date.now(),
-                                        scope: 'partner'
-                                    },
-                                    config.session.privateKey,
-                                    {
-                                        expiresIn: '7 days',
-                                        algorithm: config.session.algorithm
-                                    }
-                                );
-                                const accessTokenHash = cryptoLib.getAtHash(accessToken, 'sha' + config.session.algorithm.match(/[0-9]*$/)[0]);
-
-                                const idToken = jwt.sign(
-                                    {
-                                        iss: urlLib.getApi(),
-                                        sub: req.user.userId,
-                                        aud: clientId,
-                                        exp: Math.floor(Date.now() / 1000) + 300,
-                                        nonce: nonce,
-                                        at_hash: accessTokenHash
-                                    },
-                                    config.session.privateKey,
-                                    { algorithm: config.session.algorithm }
-                                );
+                    return hasUserConsent(req.user.userId, clientId)
+                        .then(function (consented) {
+                            if (consented) {
+                                const { accessToken, idToken } = issueOpenIdTokens({
+                                    userId: req.user.userId,
+                                    clientId,
+                                    nonce
+                                });
 
                                 const params = {
                                     access_token: accessToken,

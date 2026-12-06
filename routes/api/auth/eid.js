@@ -9,13 +9,12 @@ module.exports = function (app) {
     const webEid = eid.webEid;
     const { getAuthReqStatus, getIdCardCert } = eid;
     const config = app.get('config');
-    const models = app.get('models');
     const jwt = app.get('jwt');
     const rateLimiter = app.get('rateLimiter');
     const authService = app.get('authService');
 
-    const UserConnection = models.UserConnection;
     const {
+        CONNECTION_IDS,
         getUserByPersonalId,
         setAuthCookie
     } = authService;
@@ -70,11 +69,11 @@ module.exports = function (app) {
         }
 
         try {
-            const personalInfo = await getAuthReqStatus(UserConnection.CONNECTION_IDS.smartid, token, timeoutMs);
+            const personalInfo = await getAuthReqStatus(CONNECTION_IDS.smartid, token, timeoutMs);
             if (personalInfo === 'RUNNING') {
                 return res.ok('Log in progress', 1);
             }
-            const userData = await getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.smartid, req);
+            const userData = await getUserByPersonalId(personalInfo, CONNECTION_IDS.smartid, req);
             const user = userData[0];
             const created = userData[1];
             setAuthCookie(req, res, user.id);
@@ -127,7 +126,7 @@ module.exports = function (app) {
                 personalInfo = await getIdCardCert(res, token);
             }
             personalInfo.userId = userId;
-            const userData = await getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req);
+            const userData = await getUserByPersonalId(personalInfo, CONNECTION_IDS.esteid, req);
             const user = userData[0];
             const created = userData[1];
             setAuthCookie(req, res, user.id);
@@ -221,11 +220,11 @@ module.exports = function (app) {
         }
 
         try {
-            const personalInfo = await getAuthReqStatus(UserConnection.CONNECTION_IDS.esteid, token, timeoutMs);
+            const personalInfo = await getAuthReqStatus(CONNECTION_IDS.esteid, token, timeoutMs);
             if (personalInfo === 'RUNNING') {
                 return res.ok('Log in progress', 1);
             }
-            const userData = await getUserByPersonalId(personalInfo, UserConnection.CONNECTION_IDS.esteid, req);
+            const userData = await getUserByPersonalId(personalInfo, CONNECTION_IDS.esteid, req);
             const user = userData[0];
             const created = userData[1];
             setAuthCookie(req, res, user.id);

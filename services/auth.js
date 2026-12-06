@@ -10,6 +10,8 @@ module.exports = function (app) {
     const db = models.sequelize;
     const Op = db.Sequelize.Op;
     const cosActivities = app.get('cosActivities');
+    const cryptoLib = app.get('cryptoLib');
+    const validator = app.get('validator');
     const redisCache = app.get('redisCache') || app.get('redis');
     const getEid = () => app.get('eid');
 
@@ -21,6 +23,7 @@ module.exports = function (app) {
 
     const User = models.User;
     const UserConnection = models.UserConnection;
+    const UserConsent = models.UserConsent;
     const TokenRevocation = models.TokenRevocation;
     const TopicInviteUser = models.TopicInviteUser;
     const GroupInviteUser = models.GroupInviteUser;
@@ -469,6 +472,188 @@ module.exports = function (app) {
         });
     };
 
+    const findUserById = async function (userId) {
+        return await User.findOne({
+            where: {
+                id: userId
+            }
+        });
+    };
+
+    const findUserByEmail = async function (email, { includeConnections = false } = {}) {
+        const query = {
+            where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email))
+        };
+        if (includeConnections) {
+            query.include = [UserConnection];
+        }
+
+        return await User.findOne(query);
+    };
+
+    const findUserByEmailAndResetCode = async function (email, passwordResetCode) {
+        return await User.findOne({
+            where: {
+                [Op.and]: [
+                    db.where(db.fn('lower', db.col('email')), db.fn('lower', email)),
+                    db.where(db.col('passwordResetCode'), passwordResetCode)
+                ]
+            }
+        });
+    };
+
+    const isPendingInviteUser = function (user) {
+        return Boolean(
+            user &&
+            !user.password &&
+            user.source === User.SOURCES.citizenos &&
+            (!user.UserConnections || !user.UserConnections.length)
+        );
+    };
+
+    const signupLocalUser = async function ({
+        email,
+        password,
+        name,
+        company,
+        language,
+        preferences,
+        inviteId,
+        termsVersion,
+        ip,
+        action
+    }) {
+        const termsAcceptedAt = termsVersion ? new Date() : null;
+        let user = await findUserByEmail(email, { includeConnections: true });
+
+        if (user) {
+            // IF password is null, the User was created through an invite. Require a valid, active inviteId for immediate account claiming.
+            if (isPendingInviteUser(user)) {
+                let validInvite = null;
+                if (inviteId && typeof inviteId === 'string' && validator.isUUID(inviteId, 4)) {
+                    validInvite = await findValidInvite(inviteId, user.id);
+                }
+
+                if (validInvite) {
+                    let fields = ['password', 'name', 'company', 'language', 'emailIsVerified'];
+                    if (termsVersion && termsAcceptedAt) {
+                        user.termsVersion = termsVersion;
+                        user.termsAcceptedAt = termsAcceptedAt;
+                        fields = fields.concat(['termsVersion', 'termsAcceptedAt']);
+                    }
+                    user.emailIsVerified = true;
+                    user.password = password;
+                    user.name = name || user.name;
+                    user.company = company || user.company;
+                    user.language = language || user.language;
+                    await user.save({ fields });
+
+                    return { status: 'claimed', user };
+                }
+
+                return { status: 'verify_existing', user, email };
+            }
+
+            return { status: 'exists', email };
+        }
+
+        ({ user } = await createLocalUserWithConnection(
+            {
+                name,
+                email,
+                password,
+                company,
+                language,
+                termsVersion,
+                termsAcceptedAt,
+                preferences
+            },
+            {
+                ip,
+                action
+            }
+        ));
+
+        return { status: 'verify_new', user };
+    };
+
+    const verifyEmailByCode = async function (code) {
+        const user = await User.findOne({
+            where: {
+                emailVerificationCode: code
+            }
+        });
+        if (!user) {
+            return null;
+        }
+
+        const { id, emailIsVerified } = user;
+
+        const result = await User.update(
+            {
+                emailIsVerified: true
+            },
+            {
+                where: { emailVerificationCode: code },
+                limit: 1,
+                validate: false,
+                returning: true
+            }
+        );
+        if (result && result.length && !result[1] && !result[1].length) {
+            logger.warn('Email verification ended up updating 0 rows. Hackers or new verification code has been generated in between?');
+            return null;
+        }
+
+        return { id, emailIsVerified };
+    };
+
+    const hasUserConsent = async function (userId, partnerId) {
+        const count = await UserConsent.count({
+            where: {
+                userId,
+                partnerId
+            }
+        });
+
+        return count > 0;
+    };
+
+    const issueOpenIdTokens = function ({ userId, clientId, nonce }) {
+        const tokenRecord = TokenRevocation.build();
+        const accessToken = jwt.sign(
+            {
+                id: userId,
+                userId: userId,
+                partnerId: clientId,
+                tokenId: tokenRecord.tokenId,
+                issuedAtMs: Date.now(),
+                scope: 'partner'
+            },
+            config.session.privateKey,
+            {
+                expiresIn: '7 days',
+                algorithm: config.session.algorithm
+            }
+        );
+        const accessTokenHash = cryptoLib.getAtHash(accessToken, 'sha' + config.session.algorithm.match(/[0-9]*$/)[0]);
+
+        const idToken = jwt.sign(
+            {
+                iss: urlLib.getApi(),
+                sub: userId,
+                aud: clientId,
+                exp: Math.floor(Date.now() / 1000) + 300,
+                nonce: nonce,
+                at_hash: accessTokenHash
+            },
+            config.session.privateKey,
+            { algorithm: config.session.algorithm }
+        );
+
+        return { accessToken, idToken };
+    };
+
     const getAuthReqStatus = (...args) => getEid().getAuthReqStatus(...args);
     const getIdCardCert = (...args) => getEid().getIdCardCert(...args);
     const getIdCardCertStatus = (...args) => getEid().getIdCardCertStatus(...args);
@@ -476,6 +661,7 @@ module.exports = function (app) {
     const authService = {
         COOKIE_NAME_COS_AUTH_STATE,
         COOKIE_NAME_OPENID_AUTH_STATE,
+        CONNECTION_IDS: UserConnection.CONNECTION_IDS,
         formatUserData,
         setStateCookie,
         getStateCookie,
@@ -491,6 +677,14 @@ module.exports = function (app) {
         validateAndConsumeResetCode,
         getUserByPersonalId,
         getPartnerById,
+        findUserById,
+        findUserByEmail,
+        findUserByEmailAndResetCode,
+        isPendingInviteUser,
+        signupLocalUser,
+        verifyEmailByCode,
+        hasUserConsent,
+        issueOpenIdTokens,
         getAuthReqStatus,
         getIdCardCert,
         getIdCardCertStatus
