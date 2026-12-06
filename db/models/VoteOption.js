@@ -59,7 +59,7 @@ module.exports = function (sequelize, DataTypes) {
                 },
                 comment: 'Idea refered to this option',
                 onUpdate: 'CASCADE',
-                onDelete: 'CASCADE'
+                onDelete: 'SET NULL'
             }
         }
     );

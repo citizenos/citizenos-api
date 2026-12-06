@@ -20,7 +20,7 @@ module.exports = function (sequelize, DataTypes) {
                 allowNull: false,
                 comment: 'To what Idea this Comment belongs to.',
                 references: {
-                    model: 'Topics',
+                    model: 'Ideas',
                     key: 'id'
                 },
                 onUpdate: 'CASCADE',

@@ -17,6 +17,7 @@ module.exports = function (app) {
     const moment = app.get('moment');
     const cosJwt = app.get('cosJwt');
     const Mustache = require('mustache');
+    const getAccessService = () => app.get('accessService') || app.get('permissionsService');
 
     const User = models.User;
     const Topic = models.Topic;
@@ -162,62 +163,10 @@ module.exports = function (app) {
             levelMinimum = levelMin;
         }
 
-        return db
-            .query(
-                `SELECT
-                        tm.id,
-                        tm.name,
-                        tm.email,
-                        tm.language
-                    FROM (
-                        SELECT DISTINCT ON(id)
-                            tm."memberId" as id,
-                            tm."level",
-                            u.name,
-                            u.email,
-                            u.language
-                        FROM "Topics" t
-                        JOIN (
-                            SELECT
-                                tmu."topicId",
-                                tmu."userId" AS "memberId",
-                                tmu."level"::text,
-                                1 as "priority"
-                            FROM "TopicMemberUsers" tmu
-                            WHERE tmu."deletedAt" IS NULL
-                            UNION
-                            (
-                                SELECT
-                                    tmg."topicId",
-                                    gm."userId" AS "memberId",
-                                    tmg."level"::text,
-                                    2 as "priority"
-                                FROM "TopicMemberGroups" tmg
-                                LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
-                                WHERE tmg."deletedAt" IS NULL
-                                AND gm."deletedAt" IS NULL
-                                ORDER BY tmg."level"::"enum_TopicMemberGroups_level" DESC
-                            )
-                        ) AS tm ON (tm."topicId" = t.id)
-                        JOIN "Users" u ON (u.id = tm."memberId")
-                        LEFT JOIN "TopicMemberUsers" tmu ON (tmu."userId" = tm."memberId" AND tmu."topicId" = t.id)
-                        WHERE t.id = :topicId
-                        ORDER BY id, tm.priority
-                    ) tm
-                    WHERE tm.level::"enum_TopicMemberUsers_level" >= :level
-                    AND tm.email IS NOT NULL
-                    ORDER BY name ASC
-                `,
-                {
-                    replacements: {
-                        topicId: topicId,
-                        level: levelMinimum
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
-                }
-            );
+        return getAccessService().getEffectiveTopicMembers(topicId, {
+            levelMin: levelMinimum,
+            requireEmail: true
+        });
     };
 
 
@@ -238,33 +187,9 @@ module.exports = function (app) {
             levelMinimum = levelMin;
         }
 
-        return db
-            .query(
-                `SELECT
-                    u.id,
-                    u.name,
-                    u.email,
-                    gm."level" AS level
-                FROM "Groups" g
-                JOIN "GroupMemberUsers" gm
-                    ON(gm."groupId" = g.id
-                    AND gm."deletedAt" IS NULL)
-                JOIN "Users" u ON u.id = gm."userId"
-                WHERE g.id = :groupId
-                    AND g."deletedAt" IS NULL
-                    AND gm.level::"enum_GroupMemberUsers_level" >= :level
-                GROUP BY g.id, gm.level, u.id;
-                `,
-                {
-                    replacements: {
-                        groupId: groupId,
-                        level: levelMinimum
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
-                }
-            );
+        return getAccessService().getEffectiveGroupMembers(groupId, {
+            levelMin: levelMinimum
+        });
     };
 
     /**
@@ -277,28 +202,7 @@ module.exports = function (app) {
      * @private
      */
     const _getModerators = (sourcePartnerId) => {
-        return db
-            .query(
-                `SELECT
-                        u.id,
-                        u."email",
-                        u."name",
-                        u."language"
-                    FROM "Moderators" m
-                        JOIN "Users" u ON (u.id = m."userId")
-                    WHERE u."email" IS NOT NULL
-                    AND (m."partnerId" = :partnerId
-                    OR m."partnerId" IS NULL)
-                `,
-                {
-                    replacements: {
-                        partnerId: sourcePartnerId
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
-                }
-            );
+        return getAccessService().getModerators(sourcePartnerId);
     };
 
     const handleAllPromises = async (emailPromises) => {

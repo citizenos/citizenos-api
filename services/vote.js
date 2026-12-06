@@ -29,6 +29,7 @@ module.exports = function (app) {
     const Op = db.Sequelize.Op;
     const User = models.User;
     const topicService = () => app.get('topicService');
+    const getAccessService = () => app.get('accessService') || app.get('permissionsService');
     const TopicVote = models.TopicVote;
     const cosEtherpad = app.get('cosEtherpad');
     const sanitizeFilename = app.get('sanitizeFilename');
@@ -1284,34 +1285,10 @@ module.exports = function (app) {
     };
 
     const getAllVotesResults = async (userId) => {
-        let where = '';
-        let join = '';
+        const { join, where } = getAccessService().buildUserTopicAccessFilter('t', userId);
         let select = '';
-        if (!userId) {
-            where = ` AND t.visibility = '${Topic.VISIBILITY.public}'`;
-        } else {
+        if (userId) {
             select = injectReplacements(', (SELECT true FROM pg_temp.votes(v."voteId") WHERE "userId" = :userId AND "optionId" = v."optionId") as "selected" ', db.dialect, { userId });
-            where = `AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'`;
-            join += injectReplacements(`LEFT JOIN (
-                        SELECT
-                            tmu."topicId",
-                            tmu."userId",
-                            tmu.level::text AS level
-                        FROM "TopicMemberUsers" tmu
-                        WHERE tmu."deletedAt" IS NULL
-                    ) AS tmup ON (tmup."topicId" = t.id AND tmup."userId" = :userId)
-                    LEFT JOIN (
-                        SELECT
-                            tmg."topicId",
-                            gm."userId",
-                            MAX(tmg.level)::text AS level
-                        FROM "TopicMemberGroups" tmg
-                            LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
-                        WHERE tmg."deletedAt" IS NULL
-                        AND gm."deletedAt" IS NULL
-                        GROUP BY "topicId", "userId"
-                    ) AS tmgp ON (tmgp."topicId" = t.id AND tmgp."userId" = :userId)
-            `, db.dialect, { userId });
         }
         const query = `
                         CREATE OR REPLACE FUNCTION pg_temp.delegations(uuid)
