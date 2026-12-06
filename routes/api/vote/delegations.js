@@ -1,10 +1,6 @@
 'use strict';
 
 module.exports = function (app) {
-    const models = app.get('models');
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
-
     const loginCheck = app.get('middleware.loginCheck');
     const voteService = app.get('voteService');
     const topicService = app.get('topicService');
@@ -12,7 +8,7 @@ module.exports = function (app) {
     /**
      * Delegate a Vote
      */
-    app.post('/api/users/:userId/topics/:topicId/votes/:voteId/delegations', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.voting]), async function (req, res, next) {
+    app.post('/api/users/:userId/topics/:topicId/votes/:voteId/delegations', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.voting]), async function (req, res, next) {
         try {
             const topicId = req.params.topicId;
             const voteId = req.params.voteId;
@@ -41,7 +37,7 @@ module.exports = function (app) {
     /**
      * Delete Vote delegation
      */
-    app.delete('/api/users/:userId/topics/:topicId/votes/:voteId/delegations', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.voting]), async function (req, res, next) {
+    app.delete('/api/users/:userId/topics/:topicId/votes/:voteId/delegations', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.voting]), async function (req, res, next) {
         try {
             const topicId = req.params.topicId;
             const voteId = req.params.voteId;

@@ -1,10 +1,6 @@
 'use strict';
 
 module.exports = function (app) {
-    const models = app.get('models');
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
-
     const loginCheck = app.get('middleware.loginCheck');
     const voteService = app.get('voteService');
     const topicService = app.get('topicService');
@@ -12,7 +8,7 @@ module.exports = function (app) {
     /**
      * Create a Vote
      */
-    app.post('/api/users/:userId/topics/:topicId/votes', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin, null, [Topic.STATUSES.draft, Topic.STATUSES.ideation, Topic.STATUSES.inProgress]), async function (req, res, next) {
+    app.post('/api/users/:userId/topics/:topicId/votes', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin, null, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress]), async function (req, res, next) {
         try {
             const topicId = req.params.topicId;
             const userId = req.user.userId;
@@ -50,7 +46,7 @@ module.exports = function (app) {
     /**
      * Read a Vote
      */
-    app.get('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async function (req, res, next) {
+    app.get('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async function (req, res, next) {
         try {
             const voteInfo = await voteService.readTopicVote(
                 req.params.topicId,
@@ -72,7 +68,7 @@ module.exports = function (app) {
     /**
      * Update a Vote
      */
-    app.put('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.admin), async function (req, res, next) {
+    app.put('/api/users/:userId/topics/:topicId/votes/:voteId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.admin), async function (req, res, next) {
         try {
             const voteInfo = await voteService.updateTopicVote(
                 req.params.topicId,
@@ -101,7 +97,7 @@ module.exports = function (app) {
     /**
      * Read a public Topic's Vote
      */
-    app.get('/api/topics/:topicId/votes/:voteId', topicService.hasVisibility(Topic.VISIBILITY.public), async function (req, res, next) {
+    app.get('/api/topics/:topicId/votes/:voteId', topicService.hasVisibility(topicService.VISIBILITY.public), async function (req, res, next) {
         try {
             const voteInfo = await voteService.readPublicTopicVote(req.params.topicId, req.params.voteId);
 

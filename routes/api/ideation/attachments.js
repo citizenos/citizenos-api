@@ -2,22 +2,11 @@
 
 const { createHash } = require('crypto');
 const https = require('https');
-const path = require('path');
 
 module.exports = function (app) {
     const config = app.get('config');
     const loginCheck = app.get('middleware.loginCheck');
-    const models = app.get('models');
-    const db = models.sequelize;
-    const cosActivities = app.get('cosActivities');
     const cosUpload = app.get('cosUpload');
-
-    const Ideation = models.Ideation;
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
-    const Idea = models.Idea;
-    const IdeaAttachment = models.IdeaAttachment;
-    const Attachment = models.Attachment;
 
     const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
@@ -27,291 +16,213 @@ module.exports = function (app) {
         return cookieVal ? createHash('sha256').update(cookieVal).digest('base64') : null;
     };
 
-    const ideaHierarchyInclude = (req) => [{
-        model: Ideation,
-        where: { id: req.params.ideationId },
-        required: true,
-        include: [{
-            model: Topic,
-            where: { id: req.params.topicId },
-            required: true
-        }]
-    }];
-
-    const isIdeaOwner = (idea, ideation, userId, sessToken) => {
-        if (!ideation.allowAnonymous || idea.status === 'draft') {
-            return idea.authorId === userId;
-        }
-        return Boolean(sessToken && idea.sessionId === sessToken);
-    };
-
     /**
      * Attachments
      */
     const ideaAttachmentsList = async (req, res, next) => {
         try {
-            const idea = await Idea.findOne({
-                where: { id: req.params.ideaId },
-                include: ideaHierarchyInclude(req),
-                attributes: ['id', 'status', 'authorId']
+            const result = await ideationService.listIdeaAttachments({
+                topicId: req.params.topicId,
+                ideationId: req.params.ideationId,
+                ideaId: req.params.ideaId,
+                userId: req.user?.userId || req.user?.id,
+                type: req.query?.type
             });
-            const userId = req.user?.userId || req.user?.id;
-            if (!idea || (idea.status === 'draft' && idea.authorId !== userId)) {
-                return res.notFound();
-            }
-            const attachments = await ideationService.getAttachments(req.params.ideaId, req.query?.type);
-            return res.ok({ count: attachments.length, rows: attachments });
+
+            return res.ok(result);
         } catch (err) {
             next(err);
         }
     };
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
-        return ideaAttachmentsList(req, res, next);
-    });
-
-    app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments', async (req, res, next) => {
-        try {
-            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
-            if (!topic) return res.forbidden();
+    app.get(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, true),
+        async (req, res, next) => {
             return ideaAttachmentsList(req, res, next);
-        } catch (err) {
-            next(err);
         }
-    });
+    );
 
-    const addIdeaAttachment = async (req, res, next, type) => {
-        try {
-            const attachmentLimit = config.attachments.limit || 5;
-            const idea = await Idea.findOne({
-                where: { id: req.params.ideaId },
-                include: [Attachment, ...ideaHierarchyInclude(req)]
-            });
-            const userId = req.user.userId || req.user.id;
-            const sessToken = getSessToken(req);
-
-            if (!idea) return res.notFound();
-            const ideation = idea.Ideation;
-            if (!isIdeaOwner(idea, ideation, userId, sessToken)) return res.forbidden();
-            if (idea.Attachments && idea.Attachments.length >= attachmentLimit) return res.badRequest('Idea attachment limit reached', 2);
-
-            let data = await cosUpload.upload(req, `${req.params.topicId}_${req.params.ideaId}`);
-            data.creatorId = (ideation && ideation.allowAnonymous) ? null : userId;
-            if (ideation && ideation.allowAnonymous) data.sessionId = sessToken;
-            data.source = Attachment.SOURCES.upload;
-
-            await db.transaction(async (t) => {
-                let attachment = await Attachment.create(data, { transaction: t });
-                await IdeaAttachment.create({ ideaId: req.params.ideaId, attachmentId: attachment.id, type: type || IdeaAttachment.ATTACHMENT_TYPES.file }, { transaction: t });
-                await cosActivities.createActivity(attachment, idea, { type: 'User', id: (ideation && ideation.allowAnonymous) ? null : userId, ip: req.ip }, req.method + ' ' + req.path, t);
-                t.afterCommit(() => res.created(attachment.toJSON()));
-            });
-        } catch (err) {
-            if (err.type && (err.type === 'fileSize' || err.type === 'fileType')) return res.forbidden(err.message);
-            next(err);
-        }
-    }
-
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/upload', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), (req, res, next) => addIdeaAttachment(req, res, next));
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/image/upload', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), (req, res, next) => addIdeaAttachment(req, res, next, IdeaAttachment.ATTACHMENT_TYPES.image));
-
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), async (req, res, next) => {
-        const { name, type, source, size, link } = req.body;
-        const attachmentLimit = config.attachments.limit || 5;
-        const sessToken = getSessToken(req);
-        const userId = req.user.userId || req.user.id;
-        
-        try {
-            const idea = await Idea.findOne({
-                where: { id: req.params.ideaId },
-                include: [Attachment, ...ideaHierarchyInclude(req)]
-            });
-
-            if (!idea) return res.notFound();
-            const ideation = idea.Ideation;
-            if (!isIdeaOwner(idea, ideation, userId, sessToken)) {
-                return res.forbidden();
+    app.get(
+        '/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments',
+        async (req, res, next) => {
+            try {
+                const topic = await topicService.getById(req.params.topicId, null, {
+                    where: { visibility: topicService.VISIBILITY.public }
+                });
+                if (!topic) return res.forbidden();
+                return ideaAttachmentsList(req, res, next);
+            } catch (err) {
+                next(err);
             }
-
-            if (idea.Attachments && idea.Attachments.length >= attachmentLimit) return res.badRequest('Idea attachment limit reached', 2);
-            if (source !== Attachment.SOURCES.upload && !link) return res.badRequest('Missing attachment link');
-            if (!name) return res.badRequest('Missing attachment name');
-
-            const { validateExternalAttachmentUrl } = app.get('util');
-            if (!Object.values(Attachment.SOURCES).includes(source) || source === Attachment.SOURCES.upload || !validateExternalAttachmentUrl(source, link)) {
-                return res.badRequest('Invalid link source');
-            }
-
-            let data = { name, type, size, source, link };
-            data.creatorId = (ideation && ideation.allowAnonymous) ? null : userId;
-            if (ideation && ideation.allowAnonymous) data.sessionId = sessToken;
-            
-            await db.transaction(async (t) => {
-                let attachment = await Attachment.create(data, { transaction: t });
-                await IdeaAttachment.create({ ideaId: req.params.ideaId, attachmentId: attachment.id, type: IdeaAttachment.ATTACHMENT_TYPES.file }, { transaction: t });
-                await cosActivities.createActivity(attachment, idea, { type: 'User', id: (ideation && ideation.allowAnonymous) ? null : userId, ip: req.ip }, req.method + ' ' + req.path, t);
-                t.afterCommit(() => res.ok(attachment.toJSON()));
-            });
-        } catch (err) {
-            next(err);
         }
-    });
+    );
 
-    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), async (req, res, next) => {
-        const newName = req.body.name;
-        if (!newName) return res.badRequest('Missing attachment name');
-
-        const sessToken = getSessToken(req);
-        const userId = req.user.userId || req.user.id;
-
+    const addIdeaAttachment = async (req, res, next, attachmentType) => {
         try {
-            const attachment = await Attachment.findOne({
-                where: { id: req.params.attachmentId },
-                include: [{
-                    model: Idea,
-                    where: { id: req.params.ideaId },
-                    required: true,
-                    include: ideaHierarchyInclude(req)
-                }]
+            const attachment = await ideationService.uploadIdeaAttachment({
+                topicId: req.params.topicId,
+                ideationId: req.params.ideationId,
+                ideaId: req.params.ideaId,
+                userId: req.user.userId || req.user.id,
+                sessToken: getSessToken(req),
+                attachmentType,
+                ip: req.ip,
+                methodPath: req.method + ' ' + req.path,
+                uploadFile: () => cosUpload.upload(req, `${req.params.topicId}_${req.params.ideaId}`)
             });
 
-            if (!attachment) return res.notFound();
-            const idea = attachment.Ideas[0];
-            const ideation = idea.Ideation;
-            delete attachment.dataValues.Ideas;
-
-            if (!isIdeaOwner(idea, ideation, userId, sessToken)) {
-                return res.forbidden();
-            }
-
-            attachment.name = newName;
-            await db.transaction(async (t) => {
-                await cosActivities.updateActivity(
-                    attachment,
-                    idea,
-                    { type: 'User', id: (ideation && ideation.allowAnonymous) ? null : userId, ip: req.ip },
-                    req.method + ' ' + req.path,
-                    t
-                );
-                await attachment.save({ transaction: t });
-                t.afterCommit(() => res.ok(attachment.toJSON()));
-            });
+            return res.created(attachment);
         } catch (err) {
             next(err);
         }
-    });
+    };
+
+    app.post(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/upload',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]),
+        (req, res, next) => addIdeaAttachment(req, res, next)
+    );
+    app.post(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/image/upload',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]),
+        (req, res, next) => addIdeaAttachment(req, res, next, ideationService.ATTACHMENT_TYPES.image)
+    );
+
+    app.post(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]),
+        async (req, res, next) => {
+            try {
+                const attachment = await ideationService.createIdeaAttachment({
+                    topicId: req.params.topicId,
+                    ideationId: req.params.ideationId,
+                    ideaId: req.params.ideaId,
+                    userId: req.user.userId || req.user.id,
+                    sessToken: getSessToken(req),
+                    name: req.body.name,
+                    type: req.body.type,
+                    source: req.body.source,
+                    size: req.body.size,
+                    link: req.body.link,
+                    ip: req.ip,
+                    methodPath: req.method + ' ' + req.path
+                });
+
+                return res.ok(attachment);
+            } catch (err) {
+                next(err);
+            }
+        }
+    );
+
+    app.put(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]),
+        async (req, res, next) => {
+            try {
+                const attachment = await ideationService.updateIdeaAttachment({
+                    topicId: req.params.topicId,
+                    ideationId: req.params.ideationId,
+                    ideaId: req.params.ideaId,
+                    attachmentId: req.params.attachmentId,
+                    name: req.body.name,
+                    userId: req.user.userId || req.user.id,
+                    sessToken: getSessToken(req),
+                    ip: req.ip,
+                    methodPath: req.method + ' ' + req.path
+                });
+
+                return res.ok(attachment);
+            } catch (err) {
+                next(err);
+            }
+        }
+    );
 
     /**
      * Delete Idea Attachment
      */
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), async (req, res, next) => {
-        try {
-            const sessToken = getSessToken(req);
-            const attachment = await Attachment.findOne({
-                where: { id: req.params.attachmentId },
-                include: [{
-                    model: Idea,
-                    where: { id: req.params.ideaId },
-                    required: true,
-                    include: ideaHierarchyInclude(req)
-                }]
-            });
-            const userId = req.user.userId || req.user.id;
+    app.delete(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId',
+        loginCheck(['partner']),
+        topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]),
+        async (req, res, next) => {
+            try {
+                await ideationService.deleteIdeaAttachment({
+                    topicId: req.params.topicId,
+                    ideationId: req.params.ideationId,
+                    ideaId: req.params.ideaId,
+                    attachmentId: req.params.attachmentId,
+                    userId: req.user.userId || req.user.id,
+                    sessToken: getSessToken(req),
+                    ip: req.ip,
+                    methodPath: req.method + ' ' + req.path
+                });
 
-            if (!attachment) return res.notFound();
-            const idea = attachment.Ideas[0];
-            const ideation = idea.Ideation;
-            delete attachment.dataValues.Ideas;
-
-            if (!isIdeaOwner(idea, ideation, userId, sessToken)) {
-                return res.forbidden();
+                return res.ok();
+            } catch (err) {
+                next(err);
             }
-
-            await db.transaction(async (t) => {
-                const link = new URL(attachment.link);
-                if (attachment.source === Attachment.SOURCES.upload) {
-                    await cosUpload.delete(link.pathname);
-                }
-                await cosActivities.deleteActivity(
-                    attachment,
-                    idea,
-                    { type: 'User', id: (ideation && ideation.allowAnonymous) ? null : userId, ip: req.ip },
-                    req.method + ' ' + req.path,
-                    t
-                );
-                await attachment.destroy({ transaction: t });
-                t.afterCommit(() => res.ok());
-            });
-        } catch (err) {
-            next(err);
         }
-    });
+    );
 
     const readAttachment = async (req, res, next) => {
         try {
-            const attachment = await Attachment.findOne({
-                where: { id: req.params.attachmentId },
-                include: [{
-                    model: Idea,
-                    where: { id: req.params.ideaId },
-                    required: true,
-                    include: ideaHierarchyInclude(req)
-                }]
+            const result = await ideationService.readIdeaAttachment({
+                topicId: req.params.topicId,
+                ideationId: req.params.ideationId,
+                ideaId: req.params.ideaId,
+                attachmentId: req.params.attachmentId,
+                userId: req.user?.userId || req.user?.id,
+                download: req.query.download
             });
-            if (!attachment) return res.notFound();
-            const idea = attachment.Ideas[0];
-            const userId = req.user?.userId || req.user?.id;
-            if (idea.status === 'draft' && idea.authorId !== userId) {
-                return res.notFound();
-            }
-            delete attachment.dataValues.Ideas;
-            if (attachment.source === Attachment.SOURCES.upload && req.query.download) {
-                const allowed = await cosUpload.isAllowedDownloadUrl(attachment.link);
-                if (!allowed) return res.badRequest('Invalid attachment download URL');
-                const fileUrl = new URL(attachment.link);
-                let filename = attachment.name;
-                if (!filename.includes('.') || path.extname(filename) !== `.${attachment.type}`) filename += '.' + attachment.type;
-                const options = { hostname: fileUrl.hostname, path: fileUrl.pathname, port: fileUrl.port };
-                if (app.get('env') === 'development' || app.get('env') === 'test') options.rejectUnauthorized = false;
-                https.get(options, (externalRes) => {
-                    res.setHeader('content-disposition', 'attachment; filename=' + encodeURIComponent(filename));
-                    externalRes.pipe(res);
-                }).on('error', (err) => next(err)).end();
+
+            if (result.download) {
+                https
+                    .get(result.requestOptions, (externalRes) => {
+                        res.setHeader('content-disposition', 'attachment; filename=' + encodeURIComponent(result.filename));
+                        externalRes.pipe(res);
+                    })
+                    .on('error', (err) => next(err))
+                    .end();
             } else {
-                return res.ok(attachment.toJSON());
+                return res.ok(result.attachment);
             }
         } catch (err) {
             next(err);
         }
     };
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId', async (req, res, next) => {
+    const readIdeaAttachmentWithVisibility = async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
+            const topic = await topicService.getById(req.params.topicId, null, {
+                where: { visibility: topicService.VISIBILITY.public }
+            });
             if (!topic) {
                 if (!req.user?.userId && !req.user?.id) return res.notFound();
                 const userId = req.user.userId || req.user.id;
-                const hasPermission = await topicService._hasPermission(req.params.topicId, userId, TopicMemberUser.LEVELS.read, true);
+                const hasPermission = await topicService._hasPermission(req.params.topicId, userId, topicService.LEVELS.read, true);
                 if (!hasPermission) return res.notFound();
             }
             return readAttachment(req, res, next);
         } catch (err) {
             next(err);
         }
-    });
+    };
 
-    app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId', async (req, res, next) => {
-        try {
-            const topic = await topicService.getById(req.params.topicId, null, { where: { visibility: Topic.VISIBILITY.public } });
-            if (!topic) {
-                if (!req.user?.userId && !req.user?.id) return res.notFound();
-                const userId = req.user.userId || req.user.id;
-                const hasPermission = await topicService._hasPermission(req.params.topicId, userId, TopicMemberUser.LEVELS.read, true);
-                if (!hasPermission) return res.notFound();
-            }
-            return readAttachment(req, res, next);
-        } catch (err) {
-            next(err);
-        }
-    });
+    app.get(
+        '/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId',
+        readIdeaAttachmentWithVisibility
+    );
+
+    app.get(
+        '/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId/attachments/:attachmentId',
+        readIdeaAttachmentWithVisibility
+    );
 };

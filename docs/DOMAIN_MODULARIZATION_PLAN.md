@@ -313,32 +313,32 @@ citizenos-api/
 - [x] Täiendada `src/domains/access/`: koondada sinna kogu dubleeritud õiguste ja efektiivsete liikmete SQL failidest `services/permissions.js`, `routes/api/internal/topic.js`, `routes/api/internal/cron.js`, `libs/email.js`, `libs/notifications.js`, `services/vote.js`.
 - [x] Eraldada `src/shared/eid/`: tõsta `smartId`, `mobileId`, `webEid`, `certTrust` ja e-ID staatuskontroll `services/auth.js`-st ühisesse taristumoodulisse (kasutavad nii `identity` kui `votes`).
 - [x] Luua `src/bootstrap/eventBus.js` + `DomainEvents` (Transactional Outbox) mudel ja migratsioon (Faas 1-s käivitusega `t.afterCommit` sees).
-- [ ] Lahutada `libs/cosActivities.js` -> `libs/notifications.js` -> `libs/email.js` kett:
-  - [ ] Eemaldada sünkroonne `Topic.update({ lastActivityAt })` ja `notifications.sendActivityNotifications` kutse `cosActivities._saveActivity` seest; avaldada sündmus läbi `eventBus`-i.
-  - [ ] Eraldada `src/shared/mail/` (ainult Mustache + Campaign/Mailgun, 0 DB mudelit) `activity/emailComposer` kihist.
+- [x] Lahutada `libs/cosActivities.js` -> `libs/notifications.js` -> `libs/email.js` kett:
+  - [x] Eemaldada sünkroonne `Topic.update({ lastActivityAt })` ja `notifications.sendActivityNotifications` kutse `cosActivities._saveActivity` seest; avaldada sündmus läbi `eventBus`-i.
+  - [x] Eraldada `src/shared/mail/` (ainult Mustache + Campaign/Mailgun, 0 DB mudelit) `activity/emailComposer` kihist.
 - **Verifitseerimine:** `npm run eslint`, `npm test` (eriti `activity.js`, `auth.js`, `topic-*.js`, `topic-votes.js`, `security-audit.js`, `stability-regression.js`).
 
 ### Faas 2 — Paksude route'ide tühjendamine ja Expressi eemaldamine teenustest
-- [ ] Võtta kasutusele `src/shared/utils/DomainError.js` ja eemaldada Expressi `req`/`res` sõltuvus failidest `services/vote.js` ja `services/comments.js`.
-- [ ] Tõsta järelejäänud DB-päringud ja äriloogika route-failidest teenustesse:
-  - [ ] `routes/api/group/index.js`, `invites.js`, `members.js` -> `group` teenus + `queries/groupTopics.query.js`
-  - [ ] `routes/api/topic/members.js`, `invites.js`, `attachments.js`, `preferences.js`, `reports.js`, `events.js` -> `topic` teenus
-  - [ ] `routes/api/ideation/attachments.js`, `reports.js` -> `ideation` teenus
-- [ ] Veenduda, et ükski `routes/**` fail ei impordi enam otse `models` (enumid ja veakoodid liiguvad domeenilepingutesse).
+- [x] Võtta kasutusele `src/shared/utils/DomainError.js` ja eemaldada Expressi `req`/`res` sõltuvus failidest `services/vote.js` ja `services/comments.js`.
+- [x] Tõsta järelejäänud DB-päringud ja äriloogika route-failidest teenustesse:
+  - [x] `routes/api/group/index.js`, `invites.js`, `members.js` -> `group` teenus + `queries/groupTopics.query.js`
+  - [x] `routes/api/topic/members.js`, `invites.js`, `attachments.js`, `preferences.js`, `reports.js`, `events.js` -> `topic` teenus
+  - [x] `routes/api/ideation/attachments.js`, `reports.js` -> `ideation` teenus
+- [x] Veenduda, et ükski `routes/**` fail ei impordi enam otse `models` (enumid ja veakoodid liiguvad domeenilepingutesse).
 - **Verifitseerimine:** `npm run eslint`, kogu `npm test`.
 
 ### Faas 3 — Domeenide järkjärguline migreerimine `src/domains/*` alla
 *(Teostatakse lehtdomeenidest tuuma poole, üks domeen korraga:)*
-- [ ] **3.1 `identity` (`user` + `auth` + `partner`):** lisada `inviteResolverRegistry`, et `auth` ei impordiks `TopicInviteUser`/`GroupInviteUser` mudeleid.
-- [ ] **3.2 `comments` ja `discussion`:** rakendada `CommentTargetAdapter` muster, et `comments` ei sõltuks `Idea`/`Ideation`/`Discussion`/`Topic` mudelitest.
-- [ ] **3.3 `ideation`:** suunata `topic.status` ja `addUserAsMember` läbi `topic/public.js` fassaadi.
-- [ ] **3.4 `votes` (`core` + `signing`):**
-  - [ ] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
-  - [ ] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).
-  - [ ] Liigutada `cosSignature` ajutised/lõppfailid lokaalselt `FILE_ROOT` kettalt `src/shared/storage/` (S3) peale.
-- [ ] **3.5 `group`:** eemaldada otseviited `voteService` ja `topicService` pihta (`access/public.js` + `queries/groupTopics.query.js`).
-- [ ] **3.6 `topic`:** koondada teema, Etherpadi ja DOCX-i teenused; liigutada hääletuse/ideekorje kokkuvõtete külgepookimine `queries/topicReadModel.query.js` alla.
-- [ ] **3.7 `activity` + `queries/`:** koondada `activity`, `search`, `stats` ja lugemismudelid.
+- [x] **3.1 `identity` (`user` + `auth` + `partner`):** lisada `inviteResolverRegistry`, et `auth` ei impordiks `TopicInviteUser`/`GroupInviteUser` mudeleid.
+- [x] **3.2 `comments` ja `discussion`:** rakendada `CommentTargetAdapter` muster, et `comments` ei sõltuks `Idea`/`Ideation`/`Discussion`/`Topic` mudelitest.
+- [x] **3.3 `ideation`:** suunata `topic.status` ja `addUserAsMember` läbi `topic/public.js` fassaadi.
+- [x] **3.4 `votes` (`core` + `signing`):**
+  - [x] Suunata `topic.status = 'voting'` ja Etherpad snapshot läbi `topic/public.js`.
+  - [x] Liigutada `cosSignature.createVoteFiles` / `deleteFinalBdoc` `votes/subscribers/` kuulajate alla (lõhub `topic <-> votes` tsükli).
+  - [x] Liigutada `cosSignature` ajutised/lõppfailid lokaalselt `FILE_ROOT` kettalt `src/shared/storage/` (S3) peale.
+- [x] **3.5 `group`:** eemaldada otseviited `voteService` ja `topicService` pihta (`access/public.js` + `queries/groupTopics.query.js`).
+- [x] **3.6 `topic`:** koondada teema, Etherpadi ja DOCX-i teenused; liigutada hääletuse/ideekorje kokkuvõtete külgepookimine `queries/topicReadModel.query.js` alla.
+- [x] **3.7 `activity` + `queries/`:** koondada `activity`, `search`, `stats` ja lugemismudelid.
 - **Verifitseerimine:** ESLint piirireeglid 0 rikkumisega, `npm test` 100% roheline, tsükliliste sõltuvuste kontroll 0 tsükliga (`npx madge --circular src/`).
 
 ### Faas 4 — Taustaprotsess (`worker`) ja domeenipõhine skaleerimine

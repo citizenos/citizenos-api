@@ -25,7 +25,6 @@ const uuid = require('uuid');
 const jwt = require('jsonwebtoken');
 const fastCsv = require('fast-csv');
 const Bdoc = require('../../libs/bdoc');
-const cosHtmlToDocx = require('../../libs/cosHtmlToDocx');
 const superagent = require('superagent');
 const helmet = require('helmet');
 const SevenZip = require('node-7z');
@@ -33,7 +32,6 @@ const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('../../swagger.json');
 const Busboy = require('busboy');
 const StreamUpload = require('stream_upload');
-const notifications = require('../../libs/notifications');
 const SlowDown = require('express-slow-down');
 const rateLimit = require('express-rate-limit')
 
@@ -227,6 +225,10 @@ if (config.storage?.type.toLowerCase() === 's3') {
     app.set('cosS3', cosS3);
 }
 
+const storage = require('../shared/storage')(app);
+container.register('storage', storage);
+container.register('objectStorage', storage.objectStorage);
+
 app.set('url', require('url'));
 app.set('lodash', lodash);
 app.set('validator', require('validator'));
@@ -240,7 +242,6 @@ app.set('uuid', uuid);
 app.set('jwt', jwt);
 app.set('fastCsv', fastCsv);
 app.set('Bdoc', Bdoc);
-app.set('cosHtmlToDocx', cosHtmlToDocx);
 app.set('etherpadClient', etherpadClient);
 app.set('superagent', superagent);
 app.set('moment', moment);
@@ -261,11 +262,8 @@ container.register('permissionsService', accessService);
 const eventBus = require('./eventBus')(app);
 container.register('eventBus', eventBus);
 
-app.set('notifications', notifications(app));
-app.set('cosActivities', require('../../libs/cosActivities')(app));
 app.set('urlLib', require('../../libs/url')(config));
 app.set('util', require('../../libs/util'));
-app.set('cosEtherpad', require('../../libs/cosEtherpad')(app));
 app.set('cosJwt', require('../../libs/cosJwt')(app));
 app.set('cosUpload', require('../../libs/cosUpload')(app));
 app.set('ssrf', require('../../libs/ssrf'));
@@ -281,14 +279,23 @@ if (eid.smartId) {
 if (eid.mobileId) {
     container.register('mobileId', eid.mobileId);
 }
-app.set('cosSignature', require('../../libs/cosSignature')(app));
 
 if (typeof config.email === 'string') {
     config.email = JSON.parse(config.email); // Support JSON string from ENV
 }
 config.email.layout = config.email.layout || path.join(EMAIL_TEMPLATE_ROOT, 'layouts/default.html');
-app.set('emailClient', require('../../libs/campaign/emailClient')(config.email));
-app.set('email', require('../../libs/email')(app));
+const mail = require('../shared/mail')(app);
+container.register('mail', mail);
+container.register('emailClient', mail.emailClient);
+
+const createActivityModule = require('../domains/activity');
+const activityModule = createActivityModule(app);
+container.register('activityFacade', activityModule.facade);
+container.register('activityService', activityModule.activityService);
+container.register('activityLogService', activityModule.activityLogService);
+container.register('cosActivities', activityModule.cosActivitiesService);
+container.register('notifications', activityModule.notificationsService);
+container.register('email', activityModule.emailComposerService);
 
 // Authentication with Passport - http://passportjs.org/guide/
 const passport = require('passport');
@@ -376,32 +383,72 @@ app.set('middleware.asyncMiddleware', require('../../libs/middleware/asyncMiddle
 // Bot header logger
 app.use(require('../../libs/middleware/botHeaderLogger'));
 
+const createIdentityModule = require('../domains/identity');
+const identityModule = createIdentityModule(app);
+container.register('identityService', identityModule.facade);
+container.register('authService', identityModule.authService);
+container.register('authHelpers', identityModule.authService);
+container.register('userService', identityModule.userService);
+container.register('partnerService', identityModule.partnerService);
+
+const createTopicModule = require('../domains/topic');
+const topicModule = createTopicModule(app);
+container.register('cosEtherpad', topicModule.etherpadService);
+container.register('cosHtmlToDocx', topicModule.docxService);
+container.register('topicFacade', topicModule.facade);
+container.register('topicService', topicModule.topicService);
+
+const createCommentsModule = require('../domains/comments');
+const commentsModule = createCommentsModule(app);
+container.register('commentsFacade', commentsModule.facade);
+container.register('commentsService', commentsModule.commentsService);
+
+const createDiscussionModule = require('../domains/discussion');
+const discussionModule = createDiscussionModule(app);
+container.register('discussionFacade', discussionModule.facade);
+container.register('discussionService', discussionModule.discussionService);
+
+const createIdeationModule = require('../domains/ideation');
+const ideationModule = createIdeationModule(app);
+container.register('ideationFacade', ideationModule.facade);
+container.register('ideationService', ideationModule.ideationService);
+
+const createVotesModule = require('../domains/votes');
+const votesModule = createVotesModule(app);
+container.register('votesFacade', votesModule.facade);
+container.register('voteService', votesModule.voteService);
+container.register('cosSignature', votesModule.signingService);
+
+const createGroupModule = require('../domains/group');
+const groupModule = createGroupModule(app);
+container.register('groupFacade', groupModule.facade);
+container.register('groupService', groupModule.groupService);
+
 // Services are registered in an explicit order (formerly alphabetical fs.readdirSync).
 // Keep this list in sync with services/*.js; a service is exposed as `<name>Service`.
-const SERVICES = [
-    'activity',
-    'activityLog',
-    'auth',
-    'comments',
-    'discussion',
-    'group',
-    'ideation',
-    'permissions',
-    'search',
-    'topic',
-    'user',
-    'vote'
-];
+const MIGRATED_SERVICES = ['activity', 'activityLog', 'auth', 'comments', 'discussion', 'group', 'ideation', 'permissions', 'search', 'topic', 'user', 'vote'];
+const SERVICES = [];
 const unlistedServices = fs.readdirSync(path.join(APP_ROOT, 'services'))
-    .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')));
+    .filter((f) => f.endsWith('.js') && !SERVICES.includes(path.basename(f, '.js')) && !MIGRATED_SERVICES.includes(path.basename(f, '.js')));
 if (unlistedServices.length) {
     throw new Error('Services missing from SERVICES list in createApp.js: ' + unlistedServices.join(', '));
 }
 SERVICES.forEach(function (name) {
     container.register(name + 'Service', require(path.join(APP_ROOT, 'services', name))(app));
 });
-// Alias formerly set as a hidden side effect inside services/auth.js
-container.register('authHelpers', container.get('authService'));
+
+const searchQuery = require('../queries/search.query')(app);
+container.register('searchQuery', searchQuery);
+container.register('searchService', searchQuery);
+
+const topicReadModelQuery = require('../queries/topicReadModel.query')(app);
+container.register('topicReadModelQuery', topicReadModelQuery);
+
+const groupTopicsQuery = require('../queries/groupTopics.query')(app);
+container.register('groupTopicsQuery', groupTopicsQuery);
+
+const statsQuery = require('../queries/stats.query')(app);
+container.register('statsQuery', statsQuery);
 
 // Load all API routes
 const routesApi = path.join(APP_ROOT, 'routes/api') + '/';
