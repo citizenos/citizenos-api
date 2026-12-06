@@ -407,6 +407,9 @@ SERVICES.forEach(function (name) {
 // Alias formerly set as a hidden side effect inside services/auth.js
 container.register('authHelpers', container.get('authService'));
 
+const groupTopicsQuery = require('../queries/groupTopics.query')(app);
+container.register('groupTopicsQuery', groupTopicsQuery);
+
 // Load all API routes
 const routesApi = path.join(APP_ROOT, 'routes/api') + '/';
 fs.readdirSync(routesApi).forEach(function (file) {

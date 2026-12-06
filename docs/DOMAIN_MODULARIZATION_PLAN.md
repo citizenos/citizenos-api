@@ -321,7 +321,7 @@ citizenos-api/
 ### Faas 2 — Paksude route'ide tühjendamine ja Expressi eemaldamine teenustest
 - [x] Võtta kasutusele `src/shared/utils/DomainError.js` ja eemaldada Expressi `req`/`res` sõltuvus failidest `services/vote.js` ja `services/comments.js`.
 - [ ] Tõsta järelejäänud DB-päringud ja äriloogika route-failidest teenustesse:
-  - [ ] `routes/api/group/index.js`, `invites.js`, `members.js` -> `group` teenus + `queries/groupTopics.query.js`
+  - [x] `routes/api/group/index.js`, `invites.js`, `members.js` -> `group` teenus + `queries/groupTopics.query.js`
   - [ ] `routes/api/topic/members.js`, `invites.js`, `attachments.js`, `preferences.js`, `reports.js`, `events.js` -> `topic` teenus
   - [ ] `routes/api/ideation/attachments.js`, `reports.js` -> `ideation` teenus
 - [ ] Veenduda, et ükski `routes/**` fail ei impordi enam otse `models` (enumid ja veakoodid liiguvad domeenilepingutesse).
