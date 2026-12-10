@@ -5,305 +5,61 @@
  */
 
 module.exports = function (app) {
-    const models = app.get('models');
-    const db = models.sequelize;
-    const { hasGroupPermission: hasPermission } = app.get('permissionsService');
+    const { hasGroupPermission: hasPermission } = app.get('accessService') || app.get('permissionsService');
 
     const loginCheck = app.get('middleware.loginCheck');
     const asyncMiddleware = app.get('middleware.asyncMiddleware');
 
-    const Group = models.Group;
-    const GroupMemberUser = models.GroupMemberUser;
     const groupService = app.get('groupService');
 
     /**
      * Get Group member Users
      */
     app.get('/api/groups/:groupId/members/users', asyncMiddleware(async function (req, res) {
-        const groupId = req.params.groupId;
-        const group = await Group.findOne({
-            where: {
-                id: groupId,
-                visibility: Group.VISIBILITY.public
-            },
-            attributes: ['id']
+        const result = await groupService.listPublicMemberUsers({
+            groupId: req.params.groupId,
+            offset: req.query.offset,
+            limit: req.query.limit,
+            search: req.query.search,
+            order: req.query.order,
+            sortOrder: req.query.sortOrder
         });
-        if (!group) {
-            return res.notFound();
-        }
 
-        const limitDefault = 10;
-        const limitMax = 100;
-        const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-        let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
-        if (limit > limitMax) limit = limitMax;
-        if (limit < 1) limit = limitDefault;
-        const search = req.query.search;
-
-        const order = req.query.order;
-        let sortOrder = req.query.sortOrder || 'ASC';
-        if (sortOrder && ['asc', 'desc'].indexOf(sortOrder.toLowerCase()) === -1) {
-            sortOrder = 'ASC';
-        }
-
-        const join = '';
-
-        let sortSql = ` ORDER BY `;
-        let where = '';
-        if (search) {
-            where = ` WHERE member.name ILIKE :search `
-        }
-        if (order) {
-            switch (order) {
-                case 'name':
-                    sortSql += ` member.name ${sortOrder} `;
-                    break;
-                case 'level':
-                    sortSql += ` member."level"::"enum_GroupMemberUsers_level" ${sortOrder} `;
-                    break;
-                default:
-                    sortSql += ` member.name ASC `
-            }
-        } else {
-            sortSql += ` member.name ASC `;
-        }
-
-        const members = await db
-            .query(
-                `
-                SELECT
-                    member.id,
-                    member.name,
-                    member.company,
-                    member."imageUrl",
-                    member.level,
-                    member.invite,
-                    MAX(a."updatedAt") AS "latestActivity",
-                    count(*) OVER()::integer AS "countTotal"
-                FROM (
-                    SELECT
-                            u.id,
-                            u.name,
-                            u.company,
-                            u."imageUrl",
-                            gm.level::text,
-                            '{}' as invite
-                        FROM "GroupMemberUsers" gm
-                        JOIN "Users" u ON (u.id = gm."userId")
-                        WHERE gm."groupId" = :groupId
-                        AND gm."deletedAt" IS NULL
-                        GROUP BY u.id, gm.level
-                    ${join}
-                ) as member
-                LEFT JOIN "Activities" a ON member.id::text = a."actorId" AND ARRAY[:groupId] <@  a."groupIds"
-                ${where}
-                GROUP BY member.id, member.name, member.company, member."imageUrl", member.invite, member.level
-                ${sortSql}
-                    LIMIT :limit
-                    OFFSET :offset
-                    ;`,
-                {
-                    replacements: {
-                        groupId,
-                        limit,
-                        offset,
-                        search: `%${search}%`
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true
-                }
-            );
-        let countTotal = 0;
-        if (members?.length) {
-            countTotal = members[0].countTotal;
-            members.forEach(function (member) {
-                if (!member.invite) {
-                    delete member.invite;
-                }
-                delete member.countTotal;
-            });
-        }
-
-        return res.ok({
-            countTotal,
-            count: members.length,
-            rows: members
-        });
+        return res.ok(result);
     }));
 
-    app.get('/api/users/:userId/groups/:groupId/members/users', hasPermission(GroupMemberUser.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
-        const groupId = req.params.groupId;
-        const limitDefault = 10;
-        const limitMax = 100;
-        const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-        let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
-        if (limit > limitMax) limit = limitMax;
-        if (limit < 1) limit = limitDefault;
-        let search = req.query.search;
-
-        const order = req.query.orderBy;
-        let sortOrder = req.query.order || 'ASC';
-        if (sortOrder && ['asc', 'desc'].indexOf(sortOrder.toLowerCase()) === -1) {
-            sortOrder = 'ASC';
-        }
-
-        let include = req.query.include;
-        if (include && !Array.isArray(include)) {
-            include = [include];
-        }
-        let join = '';
-        if (include && req.locals?.group?.level === GroupMemberUser.LEVELS.admin) {
-            if (include.indexOf('invite') > -1) {
-                join += `
-                UNION
-                SELECT
-                    u.id,
-                    u.name,
-                    u.company,
-                    u.email,
-                    u."imageUrl",
-                    giu.level::text,
-                    to_jsonb(giu) as invite
-                FROM "GroupInviteUsers" giu
-                JOIN "Users" u ON u.id = giu."userId"
-                LEFT JOIN "UserConnections" uc ON (uc."userId" = giu."userId" AND uc."connectionId" = 'esteid')
-                WHERE giu."groupId" = :groupId AND giu."deletedAt" IS NULL AND giu."expiresAt" > NOW()
-                GROUP BY giu.id, giu."creatorId", giu.level, giu."groupId", u.id
-                `;
-
-            }
-        }
-
-        let sortSql = ` ORDER BY `;
-        let where = '';
-        if (search) {
-            where += ` WHERE member.name ILIKE :search `
-        }
-        if (order) {
-            switch (order) {
-                case 'name':
-                    sortSql += ` member.name ${sortOrder} `;
-                    break;
-                case 'level':
-                    sortSql += ` member."level"::"enum_GroupMemberUsers_level" ${sortOrder} `;
-                    break;
-                default:
-                    sortSql += ` member.name ASC `
-            }
-        } else {
-            sortSql += ` member.name ASC `;
-        }
-
-        let dataForAdmin = '';
-        if (req.locals?.group?.level === GroupMemberUser.LEVELS.admin) {
-            dataForAdmin = `
-            member.email,
-            `;
-        }
-        const members = await db
-            .query(
-                `
-                SELECT
-                    member.id,
-                    member.name,
-                    member.company,
-                    member."imageUrl",
-                    member.level,
-                    member.invite,
-                    MAX(a."updatedAt") AS "latestActivity",
-                    ${dataForAdmin}
-                    count(*) OVER()::integer AS "countTotal"
-                FROM (
-                    SELECT
-                            u.id,
-                            u.name,
-                            u.company,
-                            u.email,
-                            u."imageUrl",
-                            gm.level::text,
-                            '{}' as invite
-                        FROM "GroupMemberUsers" gm
-                        JOIN "Users" u ON (u.id = gm."userId")
-                        WHERE gm."groupId" = :groupId
-                        AND gm."deletedAt" IS NULL
-                        GROUP BY u.id, gm.level
-                    ${join}
-                ) as member
-                LEFT JOIN "Activities" a ON member.id::text = a."actorId" AND ARRAY[:groupId] <@  a."groupIds"
-                LEFT JOIN "UserConnections" uc ON (uc."userId" = member.id AND uc."connectionId" = 'esteid')
-                ${where}
-                GROUP BY member.id, member.name, member.company, member.email, member."imageUrl", member.invite, member.level, uc."connectionData"
-                ${sortSql}
-                    LIMIT :limit
-                    OFFSET :offset
-                    ;`,
-                {
-                    replacements: {
-                        groupId,
-                        limit,
-                        offset,
-                        search: `%${search}%`
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true
-                }
-            );
-
-        let countTotal = 0;
-        if (members?.length) {
-            countTotal = members[0].countTotal;
-            members.forEach(function (member) {
-                if (!member.invite) {
-                    delete member.invite;
-                }
-                if (req.locals?.group?.level !== GroupMemberUser.LEVELS.admin) {
-                    delete member.email;
-                } else if (member.invite?.id && member.email) {
-                    member.email = member.email.replace(/^(.).*(?=@)/, '$1*****');
-                }
-
-                delete member.countTotal;
-            });
-        }
-
-        return res.ok({
-            countTotal,
-            count: members.length,
-            rows: members
+    app.get('/api/users/:userId/groups/:groupId/members/users', hasPermission(groupService.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
+        const result = await groupService.listAuthMemberUsers({
+            groupId: req.params.groupId,
+            isAdmin: req.locals?.group?.level === groupService.LEVELS.admin,
+            offset: req.query.offset,
+            limit: req.query.limit,
+            search: req.query.search,
+            orderBy: req.query.orderBy,
+            order: req.query.order,
+            include: req.query.include
         });
 
+        return res.ok(result);
     }));
 
     /**
      * Update membership information
      */
-    app.put('/api/users/:userId/groups/:groupId/members/users/:memberId', loginCheck(['partner']), hasPermission(GroupMemberUser.LEVELS.admin, null, null), asyncMiddleware(async function (req, res) {
+    app.put('/api/users/:userId/groups/:groupId/members/users/:memberId', loginCheck(['partner']), hasPermission(groupService.LEVELS.admin, null, null), asyncMiddleware(async function (req, res) {
         const { groupId, memberId } = req.params;
-        try {
-            await db.transaction(async function (t) {
-                await groupService.updateMemberLevel(groupId, memberId, req.body.level, req.user.userId, req.ip, t);
-                t.afterCommit(() => res.ok());
-            });
-        } catch (err) {
-            if (err.statusCode === 400) return res.badRequest(err.message);
-            if (err.statusCode === 404) return res.notFound(err.message, 1);
-            throw err;
-        }
+        await groupService.updateMemberLevel(groupId, memberId, req.body.level, req.user.userId, req.ip);
+
+        return res.ok();
     }));
 
     /**
      * Delete membership information
      */
-    app.delete('/api/users/:userId/groups/:groupId/members/users/:memberId', loginCheck(['partner']), hasPermission(GroupMemberUser.LEVELS.admin, null, true), asyncMiddleware(async function (req, res) {
+    app.delete('/api/users/:userId/groups/:groupId/members/users/:memberId', loginCheck(['partner']), hasPermission(groupService.LEVELS.admin, null, true), asyncMiddleware(async function (req, res) {
         const { groupId, memberId } = req.params;
-        try {
-            await db.transaction(async function (t) {
-                await groupService.removeMember(groupId, memberId, req.user.userId, req.ip, t);
-                t.afterCommit(() => res.ok());
-            });
-        } catch (err) {
-            if (err.statusCode === 400) return res.badRequest(err.message);
-            throw err;
-        }
+        await groupService.removeMember(groupId, memberId, req.user.userId, req.ip);
+
+        return res.ok();
     }));
 };

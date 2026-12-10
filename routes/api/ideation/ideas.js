@@ -5,11 +5,6 @@ const { createHash } = require('crypto');
 module.exports = function (app) {
     const config = app.get('config');
     const loginCheck = app.get('middleware.loginCheck');
-    const models = app.get('models');
-
-    const Ideation = models.Ideation;
-    const TopicMemberUser = models.TopicMemberUser;
-    const Topic = models.Topic;
 
     const topicService = app.get('topicService');
     const ideationService = app.get('ideationService');
@@ -17,7 +12,7 @@ module.exports = function (app) {
     /**
      * Create an Idea
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true, [Topic.STATUSES.ideation]), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true, [topicService.STATUSES.ideation]), async (req, res, next) => {
         try {
             const sessToken = createHash('sha256').update(req.cookies[config.session.name]).digest('base64');
             const data = {
@@ -81,7 +76,7 @@ module.exports = function (app) {
         }
     }
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
             if (!ideation) return res.notFound();
@@ -93,10 +88,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
-            if (!topic || !topic.Ideations?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const ideation = await ideationService.verifyPublicTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) {
                 return res.notFound();
             }
             return _readIdeationIdeas(req, res, next);
@@ -119,7 +112,7 @@ module.exports = function (app) {
         }
     }
 
-    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.get('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const ideation = await ideationService.verifyTopicIdeation(req.params.topicId, req.params.ideationId);
             if (!ideation) return res.notFound();
@@ -131,10 +124,8 @@ module.exports = function (app) {
 
     app.get('/api/topics/:topicId/ideations/:ideationId/ideas/:ideaId', async (req, res, next) => {
         try {
-            const topic = await topicService.getById(req.params.topicId, null, {
-                include: [{ model: Ideation, where: { id: req.params.ideationId } }]
-            });
-            if (!topic || !topic.Ideations?.length || topic.visibility === Topic.VISIBILITY.private) {
+            const ideation = await ideationService.verifyPublicTopicIdeation(req.params.topicId, req.params.ideationId);
+            if (!ideation) {
                 return res.notFound();
             }
             return _readIdeationIdea(req, res, next);
@@ -146,7 +137,7 @@ module.exports = function (app) {
     /**
      * Update an Idea
      */
-    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, null, [Topic.STATUSES.ideation]), async (req, res, next) => {
+    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]), async (req, res, next) => {
         try {
             const sessToken = createHash('sha256').update(req.cookies[config.session.name]).digest('base64');
             const fieldsAllowed = ['statement', 'description', 'imageUrl', 'status', 'demographics'];
@@ -171,7 +162,7 @@ module.exports = function (app) {
     /**
      * Delete an Idea
      */
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read), async (req, res, next) => {
         try {
             const sessToken = createHash('sha256').update(req.cookies[config.session.name]).digest('base64');
             await ideationService.deleteIdea(req.params.ideaId, req.params.ideationId, req.params.topicId, req.user.userId || req.user.id, sessToken, {
@@ -187,7 +178,7 @@ module.exports = function (app) {
     /**
      * Idea Favourites
      */
-    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.post('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
             if (!idea) return res.notFound();
@@ -198,7 +189,7 @@ module.exports = function (app) {
         }
     });
 
-    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(TopicMemberUser.LEVELS.read, true), async (req, res, next) => {
+    app.delete('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId/favourite', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true), async (req, res, next) => {
         try {
             const idea = await ideationService.verifyIdeaInTopic(req.params.topicId, req.params.ideationId, req.params.ideaId);
             if (!idea) return res.notFound();

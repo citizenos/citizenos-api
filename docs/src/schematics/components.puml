@@ -1,51 +1,82 @@
 @startuml
-scale max 1024 width
+scale max 1200 width
 
 skinparam component {
-  BorderColor black
-  BackgroundColor gold
-  ArrowColor black
+  BorderColor #1E293B
+  BackgroundColor #FEF08A
+  ArrowColor #1E293B
 }
 
 skinparam actor {
-  BorderColor black
-  BackgroundColor white
+  BorderColor #1E293B
+  BackgroundColor #FFFFFF
 }
 
 skinparam database {
-  BackgroundColor 87B5FF
+  BorderColor #1E293B
+  BackgroundColor #93C5FD
 }
 
-actor User
-actor Partner
-
-database "citizenos-api-db \n(postgres)" {
-   ["public.*"] #white
+skinparam cloud {
+  BorderColor #475569
+  BackgroundColor #F8FAFC
 }
 
-database "etherpad-lite-db" {
-   ["store"] #white
+skinparam storage {
+  BorderColor #1E293B
+  BackgroundColor #E2E8F0
 }
 
-cloud "3rd party services" {
-   ["DigiDocService API"] #white
-   ["Amazon API"] #white
-   ["Google API"] #white
-   ["Facebook API"] #white
-   ["Twitter API"] #white
+actor "User" as User
+actor "Moderator" as Moderator
+actor "Partner" as Partner
+
+component "citizenos-fe-next\n(Angular 22 SPA)" as FE
+component "citizenos-api\n(Node.js 24 / Express 5)" as API
+component "etherpad-lite\n(ep_auth_citizenos, ep_webhooks)" as EP
+
+database "citizenos-api-db\n(PostgreSQL 15 - 55 tables)" as PG {
+  ["public.*"] #FFFFFF
 }
 
-User-down->[citizenos-fe]
-User-down->[etherpad-lite]
-Partner-down-->[citizenos-api]: REST
-[citizenos-fe]-down->[citizenos-api]: REST
-[citizenos-api]-left->[etherpad-lite]: REST
-[citizenos-api]-down->["public.*"]
-[citizenos-api]--->["DigiDocService API"]
-[citizenos-api]--->["Twitter API"]
-[citizenos-api]--->["Facebook API"]
-[citizenos-api]--->["Amazon API"]
-[citizenos-api]--->["Google API"]
-[etherpad-lite]-right->[citizenos-api]: REST
-[etherpad-lite]-down->["store"]
+database "Redis 7\n(Sessions, Rate Limits, Cache/Nonces)" as Redis {
+  ["session / rl:* / sl:* / auth:*"] #FFFFFF
+}
+
+database "etherpad-lite-db\n(PostgreSQL / ueberdb)" as EPDB {
+  ["store"] #FFFFFF
+}
+
+storage "File Storage\n(AWS S3 or Local FS)" as Storage
+
+cloud "External Services & Identity Providers" {
+  ["Smart-ID REST API"] #FFFFFF
+  ["Mobiil-ID REST API"] #FFFFFF
+  ["OCSP / TSA (e-ID Trust / TSL)"] #FFFFFF
+  ["Google OAuth2"] #FFFFFF
+  ["Facebook OAuth2"] #FFFFFF
+  ["Mailgun / SMTP"] #FFFFFF
+}
+
+User -down-> FE : HTTPS
+Moderator -down-> FE : HTTPS
+FE -down-> API : REST / JSON (JWT Cookie)
+FE -right-> EP : HTTPS (Session Handover JWT)
+Partner -down-> API : REST / OpenID Connect (Bearer JWT)
+
+API -right-> EP : REST (Pad CRUD / Sync)
+EP -left-> API : REST (X-API-KEY: permissions & webhooks)
+
+API -down-> PG : Sequelize 6 + pg-query-stream
+API -down-> Redis : redis v5 + connect-redis
+API -down-> Storage : cosUpload / cosS3
+
+EP -down-> EPDB : ueberdb
+
+API -down-> ["Smart-ID REST API"] : Auth & Digital Signing
+API -down-> ["Mobiil-ID REST API"] : Auth & Digital Signing
+API -down-> ["OCSP / TSA (e-ID Trust / TSL)"] : BDOC Timemark / Timestamp
+API -down-> ["Google OAuth2"] : Passport OAuth2
+API -down-> ["Facebook OAuth2"] : Passport OAuth2
+API -down-> ["Mailgun / SMTP"] : Transactional & Newsletter Email
 @enduml

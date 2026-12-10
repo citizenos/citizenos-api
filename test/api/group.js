@@ -451,7 +451,9 @@ module.exports.delete = groupDelete;
 module.exports.memberUsersUpdate = groupMemberUsersUpdate;
 module.exports.memberUsersDelete = groupMemberUsersDelete;
 
-const assert = require('chai').assert;
+const chai = require('chai');
+chai.use(require('chai-uuid'));
+const assert = chai.assert;
 const request = require('supertest');
 const app = require('../../app');
 const models = app.get('models');
@@ -461,7 +463,7 @@ const cosUtil = app.get('util');
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
 const memberLib = require('./lib/members')(app);
-const topicLib = require('./topic-crud');
+const topicLib = require('./lib/topicHelper');
 const activityLib = require('./activity');
 
 const Group = models.Group;

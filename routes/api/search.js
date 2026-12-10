@@ -9,11 +9,11 @@
  */
 module.exports = function (app) {
     const loginCheck = app.get('middleware.loginCheck');
-    const searchService = app.get('searchService');
+    const searchQuery = app.get('searchQuery') || app.get('searchService');
 
     app.get('/api/search', async (req, res, next) => {
         try {
-            const results = await searchService.search(req.query, req.user);
+            const results = await searchQuery.search(req.query, req.user);
             return res.ok(results);
         } catch (err) {
             return next(err);
@@ -22,7 +22,7 @@ module.exports = function (app) {
 
     app.get('/api/users/:userId/search/users', loginCheck(), async (req, res, next) => {
         try {
-            const results = await searchService.searchUsers(req.query.str);
+            const results = await searchQuery.searchUsers(req.query.str);
             return res.ok(results);
         } catch (err) {
             return next(err);

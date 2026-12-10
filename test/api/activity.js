@@ -43,6 +43,8 @@ const activitiesReadUnauth = async function (agent, filters) {
     return _activitiesReadUnauth(agent, filters, 200);
 };
 
+module.exports.activitiesRead = activitiesRead;
+
 const chai = require('chai');
 chai.use(require('chai-datetime'));
 chai.use(require('chai-shallow-deep-equal'));
@@ -54,7 +56,7 @@ const models = app.get('models');
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
 const memberLib = require('./lib/members')(app);
-const topicLib = require('./topic-crud');
+const topicLib = require('./lib/topicHelper');
 
 const Partner = models.Partner;
 const Topic = models.Topic;
@@ -62,8 +64,6 @@ const TopicMemberUser = models.TopicMemberUser;
 
 const cosEtherpad = app.get('cosEtherpad');
 const cosSignature = app.get('cosSignature');
-
-module.exports.activitiesRead = activitiesRead;
 
 // API - /api/users*
 if (_isMainTestFile) suite('Users', function () {

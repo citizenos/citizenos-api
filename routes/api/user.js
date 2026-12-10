@@ -6,7 +6,6 @@ module.exports = function (app) {
     const urlLib = app.get('urlLib');
     const userService = app.get('userService');
     const passport = app.get('passport');
-    const UserConnection = app.get('models').UserConnection;
 
     app.post('/api/users/:userId/upload', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
         const user = await userService.getUser(req.user.id);
@@ -155,11 +154,11 @@ module.exports = function (app) {
 
     app.get('/api/users/:userId/userconnections/:connection', function (req, res, next) {
         const connection = req.params.connection;
-        if (connection === UserConnection.CONNECTION_IDS.google) {
+        if (connection === userService.CONNECTION_IDS.google) {
             return passport.authenticate('google', {
                 scope: ['https://www.googleapis.com/auth/userinfo.email']
             })(req, res, next);
-        } else if (connection === UserConnection.CONNECTION_IDS.facebook) {
+        } else if (connection === userService.CONNECTION_IDS.facebook) {
             passport.authenticate('facebook', {
                 scope: ['email'],
                 display: req.query.display ? 'popup' : null
@@ -175,7 +174,7 @@ module.exports = function (app) {
         const cert = req.headers['x-ssl-client-cert'] || req.body.unverifiedCertificate || req.body.cert;
         const timeoutMs = req.query.timeoutMs || 5000;
 
-        if (!UserConnection.CONNECTION_IDS[connection]) {
+        if (!userService.CONNECTION_IDS[connection]) {
             return res.badRequest('Invalid connection');
         }
 
