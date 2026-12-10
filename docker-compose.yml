@@ -1,28 +1,57 @@
+x-app-common: &app-common
+  build: .
+  environment: &app-env
+    NODE_ENV: production
+    DATABASE_URL: postgres://citizenos:citizenos@db:5432/citizenos
+    REDIS_URL: redis://redis:6379
+    CITIZENOS_RATE_LIMIT_STORAGE_TYPE: redis
+    # Add other environment variables as needed, for example:
+    # CITIZENOS_URL_API: https://api.citizenos.com
+    # CITIZENOS_URL_FE: https://app.citizenos.com
+    # CITIZENOS_API_KEY: your_api_key_here
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
 services:
   citizenos-api:
-    build: .
+    <<: *app-common
     container_name: citizenos-api
+    command: ["node", "./bin/www"]
     ports:
       - "3002:3002"
       # Uncomment for local development TLS listener (port 3003 when NODE_ENV=development):
       # - "3003:3003"
     environment:
-      NODE_ENV: production
+      <<: *app-env
       HOST: 0.0.0.0
       PORT: 3002
-      # Database connection string (adjust as needed)
-      DATABASE_URL: postgres://citizenos:citizenos@db:5432/citizenos
-      # Redis connection string
-      REDIS_URL: redis://redis:6379
-      # Add other environment variables as needed, for example:
-      # CITIZENOS_URL_API: https://api.citizenos.com
-      # CITIZENOS_URL_FE: https://app.citizenos.com
-      # CITIZENOS_API_KEY: your_api_key_here
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      ENABLED_DOMAINS: ${ENABLED_DOMAINS:-all}
+      EVENT_DELIVERY_MODE: ${EVENT_DELIVERY_MODE:-outbox}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3002) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  citizenos-worker:
+    <<: *app-common
+    container_name: citizenos-worker
+    command: ["node", "./bin/worker.js"]
+    environment:
+      <<: *app-env
+      ENABLED_DOMAINS: ${WORKER_ENABLED_DOMAINS:-all}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-2000}
+      VOTE_REMINDER_CRON: ${VOTE_REMINDER_CRON:-* * * * *}
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.readdirSync('/proc').some(d=>/^\\d+$/.test(d)&&fs.readFileSync('/proc/'+d+'/cmdline','utf8').includes('bin/worker.js'));process.exit(ok?0:1);"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
 
   db:
     image: postgres:15
