@@ -17,6 +17,7 @@ const rateLimit = require('express-rate-limit');
 const passport = require('passport');
 
 const createRuntime = require('./createRuntime');
+const createVoteReminderJob = require('../domains/activity/jobs/voteReminder.job');
 
 const API_ROUTE_DOMAINS = Object.freeze({
     'activity.js': ['queries', 'activity'],
@@ -288,6 +289,19 @@ function createApp (options = {}) {
             }
         }
     });
+
+    const enableInlineVoteReminder = options.enableInlineVoteReminder ?? (process.env.ENABLE_INLINE_VOTE_REMINDER === 'true');
+    if (enableInlineVoteReminder && enabledDomains.has('votes')) {
+        const voteReminderCron = options.voteReminderCron ?? (process.env.VOTE_REMINDER_CRON || '* * * * *');
+        const voteReminderJob = createVoteReminderJob(app);
+        voteReminderJob.start(voteReminderCron);
+        const cronTasks = app.get('cronTasks') || [];
+        cronTasks.push(voteReminderJob);
+        app.set('cronTasks', cronTasks);
+        if (logger && typeof logger.info === 'function') {
+            logger.info('Inline voteReminder job enabled in HTTP process', { voteReminderCron });
+        }
+    }
 
     app.get('/favicon.ico', function (req, res) {
         res.sendFile(path.join(PUBLIC_ROOT, 'imgs/favicon.ico'));
