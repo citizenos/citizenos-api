@@ -99,6 +99,29 @@ suite('Phase 4 Worker, Outbox Consumers, ENABLED_DOMAINS, & Ingress Routing', fu
         assert.deepEqual(queriesApp.get('eventBus').getSubscribedEventTypes(), []);
     });
 
+    test('ENABLE_INLINE_VOTE_REMINDER=true registers voteReminder cron only when votes domain is enabled', async function () {
+        const inlineVotesApp = createApp({
+            enableInlineVoteReminder: true,
+            enabledDomains: 'votes',
+            voteReminderCron: '*/5 * * * *',
+            connectRedis: false,
+            checkEtherpad: false
+        });
+        const tasks = inlineVotesApp.get('cronTasks');
+        assert.isArray(tasks);
+        assert.equal(tasks.length, 1);
+        assert.isFunction(tasks[0].stop);
+        await tasks[0].stop();
+
+        const inlineQueriesApp = createApp({
+            enableInlineVoteReminder: true,
+            enabledDomains: 'queries',
+            connectRedis: false,
+            checkEtherpad: false
+        });
+        assert.isUndefined(inlineQueriesApp.get('cronTasks'));
+    });
+
     test('API (EVENT_DELIVERY_MODE=outbox) persists events cleanly and Worker dispatches activity, newsletter, and votes events', async function () {
         const userId = uuid.v4();
         await User.create({

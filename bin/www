@@ -55,7 +55,7 @@ const shutdown = async (signal) => {
         const cronTasks = app.get('cronTasks') || [];
         for (const task of cronTasks) {
             if (task && typeof task.stop === 'function') {
-                task.stop();
+                await task.stop();
             }
         }
 

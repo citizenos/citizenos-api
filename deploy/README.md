@@ -3,6 +3,7 @@
 ## 1. Single-Process Modular Monolith (Default)
 - `ENABLED_DOMAINS=all`
 - `EVENT_DELIVERY_MODE=inline`
+- Optional: set `ENABLE_INLINE_VOTE_REMINDER=true` to run the `voteReminder` cron inside the HTTP `web` process when running without a dedicated `worker` dyno/container (duplicate sends across web replicas remain prevented by atomic DB claiming).
 - Run HTTP server: `node ./bin/www`
 
 ## 2. API + Dedicated Background Worker (Multi-Role)
