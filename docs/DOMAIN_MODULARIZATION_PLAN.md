@@ -342,18 +342,18 @@ citizenos-api/
 - **Verifitseerimine:** ESLint piirireeglid 0 rikkumisega, `npm test` 100% roheline, tsükliliste sõltuvuste kontroll 0 tsükliga (`npx madge --circular src/`).
 
 ### Faas 4 — Taustaprotsess (`worker`) ja domeenipõhine skaleerimine
-- [ ] Luua `bin/worker.js` ja tõsta HTTP-serverist välja:
-  - [ ] `voteReminder` ajastatud töö (eemaldada `node-cron` käivitamine `routes/api/internal/cron.js`-st HTTP protsessis).
-  - [ ] Outbox / Redis järjekorratarbijad: e-kirjad, teavitused, uudiskirjad (`POST /api/newsletter`), asünkroonne `Topics.lastActivityAt` uuendus, rasked BDOC/ZIP konteineritööd.
-- [ ] Lisada `ENABLED_DOMAINS` konfiguratsioon (`all` vaikimisi; osalise käivituse korral registreerib ainult määratud domeenide route'id ja subscriber'id).
-- [ ] Koostada Nginx / Kubernetes Ingress marsruutimisreeglid (kliendi URL-id jäävad samaks):
+- [x] Luua `bin/worker.js` ja tõsta HTTP-serverist välja:
+  - [x] `voteReminder` ajastatud töö (eemaldada `node-cron` käivitamine `routes/api/internal/cron.js`-st HTTP protsessis).
+  - [x] Outbox / Redis järjekorratarbijad: e-kirjad, teavitused, uudiskirjad (`POST /api/newsletter`), asünkroonne `Topics.lastActivityAt` uuendus, rasked BDOC/ZIP konteineritööd.
+- [x] Lisada `ENABLED_DOMAINS` konfiguratsioon (`all` vaikimisi; osalise käivituse korral registreerib ainult määratud domeenide route'id ja subscriber'id).
+- [x] Koostada Nginx / Kubernetes Ingress marsruutimisreeglid (kliendi URL-id jäävad samaks):
   - `/api/auth/*`, `/api/users/:userId` (profiil/nõusolekud/ühendused) -> `identity`
   - `/api/(users/:uid/)?topics/:tid/votes*` -> `votes` *(eraldi skaleeritav valimiste ajal)*
   - `/api/(users/:uid/)?topics/:tid/ideations*` -> `ideation`
   - `/api/(users/:uid/)?topics/:tid/discussions*` -> `discussion` + `comments`
   - `/api/**/activities*`, `/api/search`, `/api/stats` -> `queries` *(suunatav PG read-replicale)*
   - `/api/**/topics*`, `/api/**/groups*` -> `core` (`topic` + `group`)
-- [ ] Uuendada `docker-compose.yml` mitmerollilise profiiliga (`api` + `worker` + `db` + `redis`).
+- [x] Uuendada `docker-compose.yml` mitmerollilise profiiliga (`api` + `worker` + `db` + `redis`).
 - **Verifitseerimine:** `docker-compose` suitsutest + E2E/integratsioonitestid eraldatud API ja `worker` protsessidega.
 
 ### Faas 5 — Andmekihi eraldamine *(ainult reaalse skaleerimisvajaduse tekkimisel)*

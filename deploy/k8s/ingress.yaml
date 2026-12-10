@@ -1,0 +1,126 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: citizenos-api
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: api.citizenos.com
+      http:
+        paths:
+          # 1. Votes & Digital Signing
+          - path: /api/(users/[^/]+/)?topics/[^/]+/votes(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-votes
+                port:
+                  number: 3002
+
+          # 2. Ideation
+          - path: /api/(users/[^/]+/)?topics/[^/]+/ideations(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-ideation
+                port:
+                  number: 3002
+
+          # 3. Discussion & Comments
+          - path: /api/(users/[^/]+/)?topics/[^/]+/(discussions|comments)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-discussion
+                port:
+                  number: 3002
+
+          # 4. Read-model queries (activities, search, stats, news)
+          - path: /api/(.+/)?activities(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-queries
+                port:
+                  number: 3002
+          - path: /api/(users/[^/]+/)?search(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-queries
+                port:
+                  number: 3002
+          - path: /api/(stats|news)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-queries
+                port:
+                  number: 3002
+
+          # 5. Core (topics, groups, Etherpad internal hooks)
+          - path: /api/(users/[^/]+/)?(topics|groups)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-core
+                port:
+                  number: 3002
+          - path: /api/internal/(topics|notifications/pads/update)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-core
+                port:
+                  number: 3002
+
+          # 6. Identity (auth, users, consents, connections, invites, partners)
+          - path: /api/(auth|invite|partners)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-identity
+                port:
+                  number: 3002
+          - path: /api/users/[^/]+(/(consents|userconnections|notifications|upload)(/|$)|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-identity
+                port:
+                  number: 3002
+          - path: /api/internal/users(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-identity
+                port:
+                  number: 3002
+
+          # 7. Activity / feedback / newsletter / CSP reports
+          - path: /api/newsletter(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-activity
+                port:
+                  number: 3002
+          - path: /api/internal/(help|feedback|report)(/|$)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: citizenos-api-activity
+                port:
+                  number: 3002
+
+          # Fallback: static assets, healthcheck, root
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: citizenos-api-core
+                port:
+                  number: 3002

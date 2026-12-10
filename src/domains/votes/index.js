@@ -9,14 +9,18 @@ const registerVotesTopicStatusSubscriber = require('./subscribers/topicStatus.su
  * Instantiate the `votes` domain module (core voting, signing, and event subscribers).
  *
  * @param {object} app Express/container application instance
+ * @param {object} [options] Optional module settings
+ * @param {boolean} [options.registerSubscribers=true] Whether to register EventBus subscribers in this process
  * @returns {object}
  */
-module.exports = function createVotesModule (app) {
+module.exports = function createVotesModule (app, { registerSubscribers = true } = {}) {
     const signingService = createSigningService(app);
     const voteService = createVoteService(app, { signingService });
     const facade = createVotesFacade(voteService);
 
-    registerVotesTopicStatusSubscriber(app, { signingService });
+    if (registerSubscribers) {
+        registerVotesTopicStatusSubscriber(app, { signingService });
+    }
 
     return {
         voteService,
