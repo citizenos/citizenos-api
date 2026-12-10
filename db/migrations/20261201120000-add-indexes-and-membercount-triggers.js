@@ -10,7 +10,7 @@ const INDEX_STATEMENTS = [
     'CREATE INDEX IF NOT EXISTS idx_group_invite_users_group_id ON public."GroupInviteUsers" ("groupId");',
     'CREATE INDEX IF NOT EXISTS idx_group_invite_users_user_id ON public."GroupInviteUsers" ("userId");',
     'CREATE INDEX IF NOT EXISTS idx_topic_favourites_user_id ON public."TopicFavourites" ("userId");',
-    'CREATE INDEX IF NOT EXISTS idx_topic_pins_user_id ON public."TopicPins" ("userId");',
+    'DO $$ BEGIN IF to_regclass(\'public."TopicPins"\') IS NOT NULL THEN CREATE INDEX IF NOT EXISTS idx_topic_pins_user_id ON public."TopicPins" ("userId"); END IF; END $$;',
     'CREATE INDEX IF NOT EXISTS idx_group_favourites_user_id ON public."GroupFavourites" ("userId");',
     'CREATE INDEX IF NOT EXISTS idx_token_revocations_expires_at ON public."TokenRevocations" ("expiresAt");',
     'CREATE INDEX IF NOT EXISTS idx_ideas_ideation_status_deleted ON public."Ideas" ("ideationId", "status", "deletedAt");',
