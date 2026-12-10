@@ -29,3 +29,8 @@ Run multiple stateless API deployments using the same image with different `ENAB
 | `citizenos-worker` | `all` (or sharded) | Outbox consumer + scheduled `voteReminder` cron |
 
 Every HTTP deployment exposes `GET /healthz` returning `200 { status, domains, eventDeliveryMode }`.
+
+## 4. Database Migrations
+- **Heroku:** `Procfile` defines `release: npm run dbmigrate`, so pending Sequelize migrations run automatically during every release before `web` and `worker` dynos start.
+- **Docker Compose:** The one-shot `citizenos-migrate` service runs `npm run dbmigrate` once `db` is healthy; both `citizenos-api` and `citizenos-worker` wait for `citizenos-migrate` (`service_completed_successfully`).
+

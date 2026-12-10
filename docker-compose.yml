@@ -14,8 +14,23 @@ x-app-common: &app-common
       condition: service_healthy
     redis:
       condition: service_healthy
+    citizenos-migrate:
+      condition: service_completed_successfully
 
 services:
+  citizenos-migrate:
+    build: .
+    container_name: citizenos-migrate
+    command: ["npm", "run", "dbmigrate"]
+    restart: "no"
+    environment:
+      <<: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
   citizenos-api:
     <<: *app-common
     container_name: citizenos-api
