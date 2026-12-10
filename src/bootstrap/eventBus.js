@@ -1,17 +1,21 @@
 'use strict';
 
 const uuid = require('uuid');
+const { parseEventDeliveryMode } = require('./domainsConfig');
 
 /**
  * In-process EventBus backed by the DomainEvents Transactional Outbox.
- * Phase 1 Task 3 of docs/DOMAIN_MODULARIZATION_PLAN.md.
+ * Phase 1 Task 3 & Phase 4 of docs/DOMAIN_MODULARIZATION_PLAN.md.
  *
- * @param {object} app Express app
- * @returns {{ subscribe: Function, publish: Function, processPending: Function, clear: Function }} EventBus API
+ * @param {object} app Express/runtime app
+ * @param {object} [options] Optional EventBus configuration
+ * @param {string} [options.deliveryMode] 'inline' (default) or 'outbox'
+ * @returns {{ subscribe: Function, publish: Function, processPending: Function, clear: Function, getDeliveryMode: Function, getSubscribedEventTypes: Function }} EventBus API
  */
-module.exports = function createEventBus(app) {
+module.exports = function createEventBus(app, { deliveryMode } = {}) {
     const logger = app.get('logger');
     const DomainEvent = app.get('models')?.DomainEvent;
+    const resolvedDeliveryMode = parseEventDeliveryMode(deliveryMode ?? process.env.EVENT_DELIVERY_MODE);
 
     const listeners = new Map();
 
@@ -103,10 +107,12 @@ module.exports = function createEventBus(app) {
             throw new Error('EventBus.publish requires a non-empty eventType string');
         }
 
+        const defaultPersist = resolvedDeliveryMode === 'outbox';
+        const defaultDispatch = resolvedDeliveryMode !== 'outbox';
         const {
             transaction = null,
-            persist = false,
-            dispatch = true
+            persist = defaultPersist,
+            dispatch = defaultDispatch
         } = options;
 
         const envelope = {
@@ -144,23 +150,116 @@ module.exports = function createEventBus(app) {
         return envelope;
     };
 
-    const processPending = async function ({ limit = 50 } = {}) {
+    const getDeliveryMode = function () {
+        return resolvedDeliveryMode;
+    };
+
+    const getSubscribedEventTypes = function () {
+        return Array.from(listeners.keys());
+    };
+
+    const processPending = async function ({
+        limit = 50,
+        eventTypes = null,
+        onlySubscribed = false,
+        retryFailed = false,
+        maxAttempts = 5,
+        retryDelayMs = 30000,
+        staleProcessingMs = 300000
+    } = {}) {
         if (!DomainEvent) {
             throw new Error('EventBus.processPending requires DomainEvent model to be loaded');
         }
 
-        const pendingRows = await DomainEvent.findAll({
-            where: {
-                status: DomainEvent.STATUSES.pending
-            },
-            order: [['createdAt', 'ASC']],
-            limit
-        });
+        let targetTypes = null;
+        if (Array.isArray(eventTypes)) {
+            if (eventTypes.length === 0) {
+                return { processed: 0, failed: 0, claimed: 0 };
+            }
+            targetTypes = eventTypes;
+        } else if (onlySubscribed) {
+            if (!listeners.has('*')) {
+                const subscribed = Array.from(listeners.keys());
+                if (subscribed.length === 0) {
+                    return { processed: 0, failed: 0, claimed: 0 };
+                }
+                targetTypes = subscribed;
+            }
+        }
+
+        const statusValues = DomainEvent?.STATUSES || {
+            pending: 'pending',
+            processed: 'processed',
+            failed: 'failed'
+        };
+
+        const db = DomainEvent.sequelize;
+        const Op = db?.Sequelize?.Op;
+        let claimedRows;
+
+        if (db && typeof db.transaction === 'function' && Op && Op.or && Op.in && Op.lte && Op.lt) {
+            const now = Date.now();
+            const statusPredicates = [
+                { status: statusValues.pending },
+                {
+                    status: 'processing',
+                    updatedAt: { [Op.lte]: new Date(now - staleProcessingMs) }
+                }
+            ];
+            if (retryFailed) {
+                statusPredicates.push({
+                    status: statusValues.failed,
+                    attempts: { [Op.lt]: maxAttempts },
+                    updatedAt: { [Op.lte]: new Date(now - retryDelayMs) }
+                });
+            }
+
+            const where = {
+                [Op.or]: statusPredicates
+            };
+            if (targetTypes) {
+                where.type = { [Op.in]: targetTypes };
+            }
+
+            claimedRows = await db.transaction(async (t) => {
+                const rows = await DomainEvent.findAll({
+                    where,
+                    order: [['createdAt', 'ASC']],
+                    limit,
+                    lock: t.LOCK?.UPDATE,
+                    skipLocked: true,
+                    transaction: t
+                });
+                if (!rows.length) {
+                    return [];
+                }
+                const ids = rows.map((r) => r.id);
+                await DomainEvent.update(
+                    { status: 'processing' },
+                    { where: { id: ids }, transaction: t }
+                );
+                for (const row of rows) {
+                    if (row.dataValues) row.dataValues.status = 'processing';
+                    if (row._previousDataValues) row._previousDataValues.status = 'processing';
+                }
+                return rows;
+            });
+        } else {
+            const where = { status: statusValues.pending };
+            if (targetTypes) {
+                where.type = targetTypes;
+            }
+            claimedRows = await DomainEvent.findAll({
+                where,
+                order: [['createdAt', 'ASC']],
+                limit
+            });
+        }
 
         let processed = 0;
         let failed = 0;
 
-        for (const row of pendingRows) {
+        for (const row of claimedRows) {
             const envelope = {
                 id: row.id,
                 type: row.type,
@@ -175,7 +274,7 @@ module.exports = function createEventBus(app) {
             }
         }
 
-        return { processed, failed };
+        return { processed, failed, claimed: claimedRows.length };
     };
 
     const clear = function () {
@@ -186,6 +285,8 @@ module.exports = function createEventBus(app) {
         subscribe,
         publish,
         processPending,
-        clear
+        clear,
+        getDeliveryMode,
+        getSubscribedEventTypes
     };
 };

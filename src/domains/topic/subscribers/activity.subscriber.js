@@ -20,9 +20,10 @@ module.exports = function registerTopicActivitySubscriber(app) {
         }
 
         try {
+            const lastActivityAt = envelope.payload.createdAt ? new Date(envelope.payload.createdAt) : new Date();
             await Topic.update(
                 {
-                    lastActivityAt: envelope.payload.createdAt || new Date()
+                    lastActivityAt
                 },
                 {
                     where: {
