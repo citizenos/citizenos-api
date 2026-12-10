@@ -930,7 +930,7 @@ module.exports = function (app) {
             WHERE "actorType" = 'User'
                 AND "actorId" = :userId
                 AND data @> '{"type": "View"}'
-                AND data#>>'{object, @type}' = 'Activity'
+                AND (data#>>'{object, @type}') = 'Activity'
             ORDER BY "updatedAt" DESC
             LIMIT 1`,
             {
