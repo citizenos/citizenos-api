@@ -57,14 +57,23 @@ suite('Activity domain consolidation & queries/ layout (Phase 3.7)', function ()
         assert.isObject(mod.facade);
         assert.isFunction(mod.facade.withTransaction);
         assert.isFunction(mod.facade.parseActivitiesResults);
-        assert.equal(subscriptions.length, 1);
-        assert.equal(subscriptions[0].eventType, 'activity.recorded');
+        assert.deepEqual(
+            subscriptions.map((s) => s.eventType),
+            ['activity.recorded', 'activity.newsletterRequested']
+        );
 
         mod.notificationsService.sendActivityNotifications = async (activity) => {
             notifiedActivities.push(activity);
         };
         await subscriptions[0].handler({ payload: { activity: { id: 'act-1' } } });
         assert.deepEqual(notifiedActivities, [{ id: 'act-1' }]);
+
+        const sentNewsletters = [];
+        mod.emailComposerService.sendNewsletter = async (name) => {
+            sentNewsletters.push(name);
+        };
+        await subscriptions[1].handler({ payload: { newsletterName: 'spring_update' } });
+        assert.deepEqual(sentNewsletters, ['spring_update']);
     });
 
     test('searchQuery.searchUsers enforces minimum length and escapes LIKE wildcards', async function () {

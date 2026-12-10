@@ -10,14 +10,18 @@ const registerTopicActivitySubscriber = require('./subscribers/activity.subscrib
  * Instantiate the `topic` domain module (topic core, Etherpad, DOCX, subscriber, invite resolver).
  *
  * @param {object} app Express/container application instance
+ * @param {object} [options] Optional module settings
+ * @param {boolean} [options.registerSubscribers=true] Whether to register EventBus subscribers in this process
  * @returns {object}
  */
-module.exports = function createTopicModule (app) {
+module.exports = function createTopicModule (app, { registerSubscribers = true } = {}) {
     const etherpadService = app.get('cosEtherpad') || createEtherpadService(app);
     const topicService = createTopicService(app, { etherpadService });
     const facade = createTopicFacade(topicService);
 
-    registerTopicActivitySubscriber(app);
+    if (registerSubscribers) {
+        registerTopicActivitySubscriber(app);
+    }
 
     const identityService = app.get('identityService');
     if (identityService && identityService.registerInviteResolver) {

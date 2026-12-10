@@ -6,6 +6,7 @@
   "main": "./bin/www",
   "scripts": {
     "start": "NODE_ENV=development node --trace-warnings ./bin/www",
+    "start:worker": "node ./bin/worker.js",
     "debug": "node --expose-gc --debug ./bin/www",
     "test": "NODE_ENV=test FORCE_DB_SYNC=0 NODE_TLS_REJECT_UNAUTHORIZED=0 NODE_CONFIG=${NODE_CONFIG:-'{\"session\":{\"cookie\":{\"secure\":false}}}'} ./node_modules/.bin/mocha --timeout 120000 --expose-gc --check-leaks --trace-deprecation --reporter spec --exit --recursive --ui tdd test/",
     "test:setup": "bash scripts/test-parallel-setup.sh",
