@@ -10,6 +10,40 @@ module.exports = function createActivityService (app, deps = {}) {
     const _ = app.get('lodash');
     const validator = app.get('validator');
     const cosActivities = deps.cosActivities || app.get('cosActivities');
+    const getRedisCache = () => app.get('redisCache') || app.get('redis');
+
+    const getUnreadCacheTtlSec = () => {
+        if (deps.unreadCacheTtlSec !== undefined) {
+            return Number(deps.unreadCacheTtlSec);
+        }
+        if (app.get('env') === 'test' && process.env.ENABLE_UNREAD_CACHE !== 'true') {
+            return 0;
+        }
+        return Number(process.env.ACTIVITY_UNREAD_CACHE_TTL_SEC) || 20;
+    };
+
+    const withUnreadCache = async function (versionKeys, scopeSuffix, computeFn) {
+        const ttlSec = getUnreadCacheTtlSec();
+        const redisCache = getRedisCache();
+        if (ttlSec <= 0 || !redisCache || typeof redisCache.getActivityUnreadCount !== 'function') {
+            return computeFn();
+        }
+
+        const versions = typeof redisCache.getActivityUnreadVersions === 'function'
+            ? await redisCache.getActivityUnreadVersions(versionKeys)
+            : [];
+        const cacheKey = `${scopeSuffix}:v:${versions.join(':')}`;
+        const cached = await redisCache.getActivityUnreadCount(cacheKey);
+        if (cached !== null && cached !== undefined) {
+            return { count: cached };
+        }
+
+        const result = await computeFn();
+        if (typeof redisCache.setActivityUnreadCount === 'function') {
+            await redisCache.setActivityUnreadCount(cacheKey, result?.count ?? '0', ttlSec);
+        }
+        return result;
+    };
 
     const Activity = models.Activity;
     const Group = models.Group;
@@ -600,6 +634,11 @@ module.exports = function createActivityService (app, deps = {}) {
             req.method + ' ' + req.path,
             t
         ));
+
+        const redisCache = getRedisCache();
+        if (redisCache && typeof redisCache.bumpActivityUnreadVersions === 'function') {
+            await redisCache.bumpActivityUnreadVersions([`u:${req.user.userId}`]);
+        }
     };
 
     const topicActivitiesList = async function (req, res, next, visibility) {
@@ -685,29 +724,36 @@ module.exports = function createActivityService (app, deps = {}) {
         const visibilityCondition = visibility ? 't.visibility = :visibility AND' : '';
 
         try {
-            const lastView = await getUserLastActivityView(userId);
-            const results = await db.query(
-                `SELECT COUNT(a.id) AS count
-                FROM "Activities" a
-                JOIN "Topics" t ON t.id = :topicId::uuid
-                WHERE ${visibilityCondition}
-                    a."topicIds" @> ARRAY[:topicId::text]
-                    AND a.id <> :lastViewId::uuid
-                    AND a."updatedAt" > :lastViewedAt::timestamptz;`,
-                {
-                    replacements: {
-                        visibility,
-                        topicId,
-                        lastViewId: lastView.id,
-                        lastViewedAt: lastView.updatedAt
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
+            const payload = await withUnreadCache(
+                [`u:${userId}`, `t:${topicId}`],
+                `u:${userId}:t:${topicId}:${visibility || 'auth'}`,
+                async () => {
+                    const lastView = await getUserLastActivityView(userId);
+                    const results = await db.query(
+                        `SELECT COUNT(a.id) AS count
+                        FROM "Activities" a
+                        JOIN "Topics" t ON t.id = :topicId::uuid
+                        WHERE ${visibilityCondition}
+                            a."topicIds" @> ARRAY[:topicId::text]
+                            AND a.id <> :lastViewId::uuid
+                            AND a."updatedAt" > :lastViewedAt::timestamptz;`,
+                        {
+                            replacements: {
+                                visibility,
+                                topicId,
+                                lastViewId: lastView.id,
+                                lastViewedAt: lastView.updatedAt
+                            },
+                            type: db.QueryTypes.SELECT,
+                            raw: true,
+                            nest: true
+                        }
+                    );
+                    return results[0];
                 }
             );
 
-            return res.ok(results[0]);
+            return res.ok(payload);
         } catch (err) {
             return next(err);
         }
@@ -722,62 +768,69 @@ module.exports = function createActivityService (app, deps = {}) {
         }
 
         try {
-            const scope = await getUserScopeAndLastView(userId, sourcePartnerId);
+            const payload = await withUnreadCache(
+                [`u:${userId}`],
+                `u:${userId}:global:${sourcePartnerId || 'all'}`,
+                async () => {
+                    const scope = await getUserScopeAndLastView(userId, sourcePartnerId);
 
-            const unreadBranches = [
-                `SELECT a.id
-                FROM "Activities" a
-                WHERE a."userIds" @> ARRAY[:userId::text]
-                    AND a.id <> :lastViewId::uuid
-                    AND a."updatedAt" > :lastViewedAt::timestamptz`,
-                `SELECT a.id
-                FROM "Activities" a
-                WHERE a."actorType" = 'User'
-                    AND a."actorId" = :userId::text
-                    AND a.id <> :lastViewId::uuid
-                    AND a."updatedAt" > :lastViewedAt::timestamptz`
-            ];
+                    const unreadBranches = [
+                        `SELECT a.id
+                        FROM "Activities" a
+                        WHERE a."userIds" @> ARRAY[:userId::text]
+                            AND a.id <> :lastViewId::uuid
+                            AND a."updatedAt" > :lastViewedAt::timestamptz`,
+                        `SELECT a.id
+                        FROM "Activities" a
+                        WHERE a."actorType" = 'User'
+                            AND a."actorId" = :userId::text
+                            AND a.id <> :lastViewId::uuid
+                            AND a."updatedAt" > :lastViewedAt::timestamptz`
+                    ];
 
-            if (scope.topicIds.length > 0) {
-                unreadBranches.push(
-                    `SELECT a.id
-                    FROM "Activities" a
-                    WHERE a."topicIds" && ARRAY[:topicIds]::text[]
-                        AND a.id <> :lastViewId::uuid
-                        AND a."updatedAt" > :lastViewedAt::timestamptz`
-                );
-            }
+                    if (scope.topicIds.length > 0) {
+                        unreadBranches.push(
+                            `SELECT a.id
+                            FROM "Activities" a
+                            WHERE a."topicIds" && ARRAY[:topicIds]::text[]
+                                AND a.id <> :lastViewId::uuid
+                                AND a."updatedAt" > :lastViewedAt::timestamptz`
+                        );
+                    }
 
-            if (scope.groupIds.length > 0) {
-                unreadBranches.push(
-                    `SELECT a.id
-                    FROM "Activities" a
-                    WHERE a."groupIds" && ARRAY[:groupIds]::text[]
-                        AND a.id <> :lastViewId::uuid
-                        AND a."updatedAt" > :lastViewedAt::timestamptz`
-                );
-            }
+                    if (scope.groupIds.length > 0) {
+                        unreadBranches.push(
+                            `SELECT a.id
+                            FROM "Activities" a
+                            WHERE a."groupIds" && ARRAY[:groupIds]::text[]
+                                AND a.id <> :lastViewId::uuid
+                                AND a."updatedAt" > :lastViewedAt::timestamptz`
+                        );
+                    }
 
-            const results = await db.query(
-                `SELECT COUNT(uac.id) AS count
-                FROM (
-                    ${unreadBranches.join(' UNION ')}
-                ) uac;`,
-                {
-                    replacements: {
-                        userId,
-                        topicIds: scope.topicIds,
-                        groupIds: scope.groupIds,
-                        lastViewId: scope.lastViewId,
-                        lastViewedAt: scope.lastViewedAt
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
+                    const results = await db.query(
+                        `SELECT COUNT(uac.id) AS count
+                        FROM (
+                            ${unreadBranches.join(' UNION ')}
+                        ) uac;`,
+                        {
+                            replacements: {
+                                userId,
+                                topicIds: scope.topicIds,
+                                groupIds: scope.groupIds,
+                                lastViewId: scope.lastViewId,
+                                lastViewedAt: scope.lastViewedAt
+                            },
+                            type: db.QueryTypes.SELECT,
+                            raw: true,
+                            nest: true
+                        }
+                    );
+                    return results[0];
                 }
             );
 
-            return res.ok(results[0]);
+            return res.ok(payload);
         } catch (err) {
             return next(err);
         }
@@ -1063,29 +1116,36 @@ module.exports = function createActivityService (app, deps = {}) {
         const visibilityCondition = visibility ? 'g.visibility = :visibility AND' : '';
 
         try {
-            const lastView = await getUserLastActivityView(userId);
-            const results = await db.query(
-                `SELECT COUNT(a.id) AS count
-                FROM "Activities" a
-                JOIN "Groups" g ON g.id = :groupId::uuid
-                WHERE ${visibilityCondition}
-                    a."groupIds" @> ARRAY[:groupId::text]
-                    AND a.id <> :lastViewId::uuid
-                    AND a."updatedAt" > :lastViewedAt::timestamptz;`,
-                {
-                    replacements: {
-                        visibility,
-                        groupId,
-                        lastViewId: lastView.id,
-                        lastViewedAt: lastView.updatedAt
-                    },
-                    type: db.QueryTypes.SELECT,
-                    raw: true,
-                    nest: true
+            const payload = await withUnreadCache(
+                [`u:${userId}`, `g:${groupId}`],
+                `u:${userId}:g:${groupId}:${visibility || 'auth'}`,
+                async () => {
+                    const lastView = await getUserLastActivityView(userId);
+                    const results = await db.query(
+                        `SELECT COUNT(a.id) AS count
+                        FROM "Activities" a
+                        JOIN "Groups" g ON g.id = :groupId::uuid
+                        WHERE ${visibilityCondition}
+                            a."groupIds" @> ARRAY[:groupId::text]
+                            AND a.id <> :lastViewId::uuid
+                            AND a."updatedAt" > :lastViewedAt::timestamptz;`,
+                        {
+                            replacements: {
+                                visibility,
+                                groupId,
+                                lastViewId: lastView.id,
+                                lastViewedAt: lastView.updatedAt
+                            },
+                            type: db.QueryTypes.SELECT,
+                            raw: true,
+                            nest: true
+                        }
+                    );
+                    return results[0];
                 }
             );
 
-            return res.ok(results[0]);
+            return res.ok(payload);
         } catch (err) {
             return next(err);
         }
