@@ -275,6 +275,20 @@ module.exports = function createTopicService (app, deps = {}) {
                 }
 
                 Object.assign(topic, data);
+
+                // Activity log (before save so Sequelize previous()/changed() reflects diffs)
+                await cosActivities.updateActivity(
+                    topic,
+                    null,
+                    {
+                        type: 'User',
+                        id: actorId,
+                        ip: activityContext?.ip
+                    },
+                    activityContext?.path,
+                    t
+                );
+
                 await topic.save({ transaction: t });
 
                 if (isBackToVoting) {
@@ -313,19 +327,6 @@ module.exports = function createTopicService (app, deps = {}) {
                         );
                     }
                 }
-
-                // Activity log
-                await cosActivities.updateActivity(
-                    topic,
-                    null,
-                    {
-                        type: 'User',
-                        id: actorId,
-                        ip: activityContext?.ip
-                    },
-                    activityContext?.path,
-                    t
-                );
 
                 // Sync with pad if description changed
                 if (data.description) {

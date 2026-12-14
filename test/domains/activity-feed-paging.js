@@ -74,4 +74,30 @@ suite('Activity feed paging - draft and anonymous rows must not shrink a page', 
         hiddenIds.forEach((id) => assert.notInclude(returned, id, 'Draft/anonymous activity must not be returned'));
         normalIds.forEach((id) => assert.include(returned, id, 'Every visible activity must be reachable through paging'));
     });
+
+    test('includes Update activity transitioning out of draft while excluding updates that remain draft', async function () {
+        const { agent, user } = await createLoggedInUser('transition');
+        await agent.get('/api/users/self/activities').query({ include: 'self' }).expect(200);
+
+        const base = Date.now() + 48 * 3600 * 1000;
+        const publishedTransitionId = await createActivity(user, {
+            type: 'Update',
+            actor: { type: 'User', id: user.id },
+            object: { '@type': 'Comment', id: uuid.v4(), status: 'draft' },
+            result: [{ op: 'replace', path: '/status', value: 'inProgress' }]
+        }, new Date(base).toISOString());
+
+        const stillDraftUpdateId = await createActivity(user, {
+            type: 'Update',
+            actor: { type: 'User', id: user.id },
+            object: { '@type': 'Comment', id: uuid.v4(), status: 'draft' },
+            result: [{ op: 'replace', path: '/title', value: 'New' }]
+        }, new Date(base + 1000).toISOString());
+
+        const page = (await agent.get('/api/users/self/activities').query({ include: 'self', limit: 10, offset: 0 }).expect(200)).body.data;
+        const returned = page.map((a) => a.id);
+
+        assert.include(returned, publishedTransitionId, 'Update transitioning status out of draft must appear in feed');
+        assert.notInclude(returned, stillDraftUpdateId, 'Update remaining in draft must stay hidden from feed');
+    });
 });
