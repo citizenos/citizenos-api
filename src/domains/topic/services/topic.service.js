@@ -149,17 +149,21 @@ module.exports = function createTopicService (app, deps = {}) {
                 );
 
                 t.afterCommit(async () => {
-                    await cosEtherpad.syncTopicWithPad(
-                        topic.id,
-                        activityContext?.path,
-                        {
-                            type: 'User',
-                            id: creatorId,
-                            ip: activityContext?.ip
-                        },
-                        null,
-                        true
-                    );
+                    try {
+                        await cosEtherpad.syncTopicWithPad(
+                            topic.id,
+                            activityContext?.path,
+                            {
+                                type: 'User',
+                                id: creatorId,
+                                ip: activityContext?.ip
+                            },
+                            null,
+                            true
+                        );
+                    } catch (err) {
+                        logger.warn('Failed to sync newly created topic with Etherpad', topic.id, err.message);
+                    }
                 });
 
                 return topic;
@@ -356,17 +360,21 @@ module.exports = function createTopicService (app, deps = {}) {
                 // Sync with pad if description changed
                 if (data.description) {
                     t.afterCommit(async () => {
-                        await cosEtherpad.syncTopicWithPad(
-                            topicId,
-                            activityContext?.path,
-                            {
-                                type: 'User',
-                                id: actorId,
-                                ip: activityContext?.ip
-                            },
-                            null,
-                            true
-                        );
+                        try {
+                            await cosEtherpad.syncTopicWithPad(
+                                topicId,
+                                activityContext?.path,
+                                {
+                                    type: 'User',
+                                    id: actorId,
+                                    ip: activityContext?.ip
+                                },
+                                null,
+                                true
+                            );
+                        } catch (err) {
+                            logger.warn('Failed to sync updated topic with Etherpad', topicId, err.message);
+                        }
                     });
                 }
 
@@ -394,13 +402,12 @@ module.exports = function createTopicService (app, deps = {}) {
                     throw err;
                 }
 
-                // Etherpad delete
+                // Etherpad delete — best-effort so Etherpad outage does not block topic deletion (#371)
                 try {
                     await cosEtherpad.deleteTopic(topicId);
                 } catch (err) {
                     if (!err.message || err.message !== 'padID does not exist') {
-                        logger.error('Failed to delete Etherpad for topic', err);
-                        throw err;
+                        logger.error('Failed to delete Etherpad for topic, continuing topic deletion', topicId, err);
                     }
                 }
 
