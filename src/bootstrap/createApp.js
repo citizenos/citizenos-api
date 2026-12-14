@@ -18,6 +18,7 @@ const passport = require('passport');
 
 const createRuntime = require('./createRuntime');
 const createVoteReminderJob = require('../domains/activity/jobs/voteReminder.job');
+const createIpRetentionJob = require('../domains/activity/jobs/ipRetention.job');
 
 const API_ROUTE_DOMAINS = Object.freeze({
     'activity.js': ['queries', 'activity'],
@@ -300,6 +301,19 @@ function createApp (options = {}) {
         app.set('cronTasks', cronTasks);
         if (logger && typeof logger.info === 'function') {
             logger.info('Inline voteReminder job enabled in HTTP process', { voteReminderCron });
+        }
+    }
+
+    const enableInlineIpRetention = options.enableInlineIpRetention ?? (process.env.ENABLE_INLINE_IP_RETENTION === 'true');
+    if (enableInlineIpRetention && enabledDomains.has('activity')) {
+        const ipRetentionCron = options.ipRetentionCron ?? (process.env.IP_RETENTION_CRON || '0 3 * * *');
+        const ipRetentionJob = createIpRetentionJob(app);
+        ipRetentionJob.start(ipRetentionCron);
+        const cronTasks = app.get('cronTasks') || [];
+        cronTasks.push(ipRetentionJob);
+        app.set('cronTasks', cronTasks);
+        if (logger && typeof logger.info === 'function') {
+            logger.info('Inline ipRetention job enabled in HTTP process', { ipRetentionCron });
         }
     }
 
