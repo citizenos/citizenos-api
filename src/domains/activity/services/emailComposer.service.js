@@ -1731,7 +1731,7 @@ module.exports = function (app) {
         return res;
     }
     const handleTranslation = (translations, key) => {
-        if (!translations || !key) return false;
+        if (!translations || typeof key !== 'string' || !key) return false;
         let translationsUsed = flattenObj(translations);
         const translation = translationsUsed[key];
         if (translation && translation.indexOf('@:') === 0) {
@@ -1751,10 +1751,12 @@ module.exports = function (app) {
                 where: {
                     id: notification.groupIds[0]
                 }
-            })
+            });
             groupLink = urlLib.getFe('/groups/:groupId', { groupId: notification.groupIds[0] });
             notification.values.groupLink = groupLink;
-            notification.values.groupName = group.name;
+            if (group) {
+                notification.values.groupName = group.name;
+            }
         }
         const linkGeneralNotificationSettings = `${urlLib.getFe('/account')}#notifications`;
         const linkTopicNotificationSettings = `${linkViewTopic}?notificationSettings`;
@@ -1767,7 +1769,7 @@ module.exports = function (app) {
         }
         users.forEach((user) => {
             const template = resolveTemplate('topicNotification', user.language || 'en');
-            const translateValues = notification.values;
+            const translateValues = { ...notification.values };
             let notificationText = '';
             for (const [key, value] of Object.entries(notification.values)) {
                 translateValues[key] = handleTranslation(template.translations, value) || value;
