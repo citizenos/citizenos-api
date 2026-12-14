@@ -291,6 +291,31 @@ module.exports = function createTopicService (app, deps = {}) {
 
                 await topic.save({ transaction: t });
 
+                if (previousStatus === Topic.STATUSES.draft && topic.status !== Topic.STATUSES.draft) {
+                    const memberGroups = await TopicMemberGroup.findAll({
+                        where: { topicId: topic.id },
+                        attributes: ['groupId'],
+                        raw: true,
+                        transaction: t
+                    });
+                    const draftGroupIdsToNotify = memberGroups.map((mg) => mg.groupId).filter(Boolean);
+                    if (draftGroupIdsToNotify.length) {
+                        t.afterCommit(async () => {
+                            try {
+                                const emailLib = app.get('email');
+                                if (emailLib && typeof emailLib.sendTopicMemberGroupCreate === 'function') {
+                                    const emailResult = await emailLib.sendTopicMemberGroupCreate(draftGroupIdsToNotify, actorId, topic.id);
+                                    if (emailResult && emailResult.errors) {
+                                        logger.error('ERRORS', emailResult.errors);
+                                    }
+                                }
+                            } catch (emailErr) {
+                                logger.error('Sending Topic member group email on publish failed', topic.id, emailErr);
+                            }
+                        });
+                    }
+                }
+
                 if (isBackToVoting) {
                     await TopicEvent.destroy({
                         where: { topicId: topicId },
