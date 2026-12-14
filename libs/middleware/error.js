@@ -1,5 +1,7 @@
 'use strict';
 
+const { getRequestId, runWithRequestId } = require('../../src/shared/utils/requestContext');
+
 /**
  * Default error handler
  *
@@ -18,26 +20,30 @@ function cosErrorHandler (err, req, res, next) {
     const logger = req.app.get('logger') || console;
     let status = err.status || err.statusCode || 500;
 
-    if (err.isDomainError && status < 500) {
-        if (logger.debug) {
-            logger.debug(
-                'DomainError',
+    const withRequestContext = (fn) => (req.id && !getRequestId() ? runWithRequestId(req.id, fn) : fn());
+
+    withRequestContext(() => {
+        if (err.isDomainError && status < 500) {
+            if (logger.debug) {
+                logger.debug(
+                    'DomainError',
+                    req.method,
+                    '"' + req.path + '"',
+                    status,
+                    err.code,
+                    err.message
+                );
+            }
+        } else {
+            logger.error(
+                'Endpoint',
                 req.method,
                 '"' + req.path + '"',
-                status,
-                err.code,
-                err.message
+                'failed miserably.',
+                err
             );
         }
-    } else {
-        logger.error(
-            'Endpoint',
-            req.method,
-            '"' + req.path + '"',
-            'failed miserably.',
-            err
-        );
-    }
+    });
 
     if (res.headersSent) {
         return next(err);

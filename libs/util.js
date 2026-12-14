@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const nodeUtil = require('util');
+const { getRequestId } = require('../src/shared/utils/requestContext');
 
 /**
  * Utils
@@ -153,8 +154,30 @@ const maskLogData = function (data, seen = new WeakSet()) {
     return data;
 };
 
+const attachRequestId = function (args, level) {
+    const requestId = getRequestId();
+    if (!requestId) {
+        return args;
+    }
+
+    const prefix = `[req:${requestId}]`;
+    const targetIndex = level === 'log' ? 1 : 0;
+    const out = args.slice();
+
+    if (out.length > targetIndex && typeof out[targetIndex] === 'string') {
+        if (!out[targetIndex].startsWith(prefix)) {
+            out[targetIndex] = `${prefix} ${out[targetIndex]}`;
+        }
+    } else if (out.length >= targetIndex) {
+        out.splice(targetIndex, 0, prefix);
+    }
+
+    return out;
+};
+
 /**
- * Wrap a log4js logger so every log level masks emails in all arguments.
+ * Wrap a log4js logger so every log level masks emails in all arguments
+ * and prepends the active AsyncLocalStorage request ID when inside an HTTP request.
  *
  * @param {object} rawLogger
  * @returns {object} Wrapped logger
@@ -162,10 +185,11 @@ const maskLogData = function (data, seen = new WeakSet()) {
 const wrapLogger = function (rawLogger) {
     if (!rawLogger) return rawLogger;
     const logger = Object.create(rawLogger);
-    ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'log'].forEach(level => {
+    ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'mark', 'log'].forEach(level => {
         if (typeof rawLogger[level] === 'function') {
             logger[level] = function (...args) {
-                return rawLogger[level].apply(rawLogger, args.map(arg => maskLogData(arg)));
+                const maskedArgs = args.map(arg => maskLogData(arg));
+                return rawLogger[level].apply(rawLogger, attachRequestId(maskedArgs, level));
             };
         }
     });
