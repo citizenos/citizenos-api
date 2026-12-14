@@ -61,5 +61,25 @@ module.exports = function (app) {
                 handleCallbackRedirect(req, res);
             }
         );
+
+        app.post('/api/auth/facebook/data-deletion', async function (req, res, next) {
+            try {
+                const result = await authService.handleFacebookDataDeletion(req.body?.signed_request);
+                return res.status(200).json(result);
+            } catch (err) {
+                return next(err);
+            }
+        });
+
+        app.get('/api/auth/facebook/data-deletion/:confirmationCode', function (req, res) {
+            const code = req.params.confirmationCode;
+            if (!/^[a-f0-9]{24}$/.test(code)) {
+                return res.badRequest('Invalid confirmation code');
+            }
+            return res.ok({
+                confirmation_code: code,
+                status: 'completed'
+            });
+        });
     }
 };
