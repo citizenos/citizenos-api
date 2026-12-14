@@ -1,5 +1,7 @@
 'use strict';
 
+const DomainError = require('../shared/utils/DomainError');
+
 /**
  * Query model for Topic read views (`readPublicTopic`, `readAuthTopic`) and topic listings
  * (`listUserTopics`, `listPublicTopics`), keeping vote/ideation/discussion read-model
@@ -17,6 +19,23 @@ module.exports = function createTopicReadModelQuery (app) {
     const getCosEtherpad = () => app.get('cosEtherpad');
     const getVotesFacade = () => app.get('votesFacade') || app.get('voteService');
     const getTopicFacade = () => app.get('topicFacade') || app.get('topicService');
+
+    const validateStatuses = (statuses) => {
+        if (!statuses || !statuses.length) return;
+        const allowed = Object.values(Topic.STATUSES);
+        const invalid = statuses.filter((s) => !allowed.includes(s));
+        if (invalid.length) {
+            throw DomainError.badRequest(`Invalid value for property "statuses". Possible values are ${allowed.join(', ')}.`);
+        }
+    };
+
+    const validateVisibility = (visibility) => {
+        if (!visibility) return;
+        const allowed = Object.values(Topic.VISIBILITY);
+        if (!allowed.includes(visibility)) {
+            throw DomainError.badRequest(`Invalid value for property "visibility". Possible values are ${allowed.join(', ')}.`);
+        }
+    };
 
     const readPublicTopic = async (topicId, include) => {
         const votesFacade = getVotesFacade();
@@ -635,6 +654,8 @@ module.exports = function createTopicReadModelQuery (app) {
         if (statuses && !Array.isArray(statuses)) {
             statuses = [statuses];
         }
+        validateStatuses(statuses);
+        validateVisibility(visibility);
 
         let voteResults = false;
         let join = '';
@@ -1025,6 +1046,7 @@ module.exports = function createTopicReadModelQuery (app) {
         if (statuses && !Array.isArray(statuses)) {
             statuses = [statuses];
         }
+        validateStatuses(statuses);
 
         let include = queryParams.include;
         if (!Array.isArray(include)) {
