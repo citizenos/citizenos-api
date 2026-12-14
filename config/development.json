@@ -223,17 +223,6 @@
       }
     }
   },
-  "features": {
-    "sendToParliament": {
-      "voteCountMin": 2,
-      "urlPrefix": "http://next.rahvaalgatus.ee",
-      "from": "Rahvaalgatus TEST <test_info@rahvaalgatus.ee>",
-      "to": [
-        "riigikogu_@riigikogu.test.ee"
-      ],
-      "sendContainerDownloadLinkToCreator": true
-    }
-  },
   "storage": {
     "type": "s3",
     "accessKeyId": "AKIAJZJDXAAXKKKVGN7A",
