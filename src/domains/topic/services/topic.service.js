@@ -149,17 +149,21 @@ module.exports = function createTopicService (app, deps = {}) {
                 );
 
                 t.afterCommit(async () => {
-                    await cosEtherpad.syncTopicWithPad(
-                        topic.id,
-                        activityContext?.path,
-                        {
-                            type: 'User',
-                            id: creatorId,
-                            ip: activityContext?.ip
-                        },
-                        null,
-                        true
-                    );
+                    try {
+                        await cosEtherpad.syncTopicWithPad(
+                            topic.id,
+                            activityContext?.path,
+                            {
+                                type: 'User',
+                                id: creatorId,
+                                ip: activityContext?.ip
+                            },
+                            null,
+                            true
+                        );
+                    } catch (err) {
+                        logger.warn('Failed to sync newly created topic with Etherpad', topic.id, err.message);
+                    }
                 });
 
                 return topic;
@@ -275,7 +279,46 @@ module.exports = function createTopicService (app, deps = {}) {
                 }
 
                 Object.assign(topic, data);
+
+                // Activity log (before save so Sequelize previous()/changed() reflects diffs)
+                await cosActivities.updateActivity(
+                    topic,
+                    null,
+                    {
+                        type: 'User',
+                        id: actorId,
+                        ip: activityContext?.ip
+                    },
+                    activityContext?.path,
+                    t
+                );
+
                 await topic.save({ transaction: t });
+
+                if (previousStatus === Topic.STATUSES.draft && topic.status !== Topic.STATUSES.draft) {
+                    const memberGroups = await TopicMemberGroup.findAll({
+                        where: { topicId: topic.id },
+                        attributes: ['groupId'],
+                        raw: true,
+                        transaction: t
+                    });
+                    const draftGroupIdsToNotify = memberGroups.map((mg) => mg.groupId).filter(Boolean);
+                    if (draftGroupIdsToNotify.length) {
+                        t.afterCommit(async () => {
+                            try {
+                                const emailLib = app.get('email');
+                                if (emailLib && typeof emailLib.sendTopicMemberGroupCreate === 'function') {
+                                    const emailResult = await emailLib.sendTopicMemberGroupCreate(draftGroupIdsToNotify, actorId, topic.id);
+                                    if (emailResult && emailResult.errors) {
+                                        logger.error('ERRORS', emailResult.errors);
+                                    }
+                                }
+                            } catch (emailErr) {
+                                logger.error('Sending Topic member group email on publish failed', topic.id, emailErr);
+                            }
+                        });
+                    }
+                }
 
                 if (isBackToVoting) {
                     await TopicEvent.destroy({
@@ -314,33 +357,24 @@ module.exports = function createTopicService (app, deps = {}) {
                     }
                 }
 
-                // Activity log
-                await cosActivities.updateActivity(
-                    topic,
-                    null,
-                    {
-                        type: 'User',
-                        id: actorId,
-                        ip: activityContext?.ip
-                    },
-                    activityContext?.path,
-                    t
-                );
-
                 // Sync with pad if description changed
                 if (data.description) {
                     t.afterCommit(async () => {
-                        await cosEtherpad.syncTopicWithPad(
-                            topicId,
-                            activityContext?.path,
-                            {
-                                type: 'User',
-                                id: actorId,
-                                ip: activityContext?.ip
-                            },
-                            null,
-                            true
-                        );
+                        try {
+                            await cosEtherpad.syncTopicWithPad(
+                                topicId,
+                                activityContext?.path,
+                                {
+                                    type: 'User',
+                                    id: actorId,
+                                    ip: activityContext?.ip
+                                },
+                                null,
+                                true
+                            );
+                        } catch (err) {
+                            logger.warn('Failed to sync updated topic with Etherpad', topicId, err.message);
+                        }
                     });
                 }
 
@@ -368,13 +402,12 @@ module.exports = function createTopicService (app, deps = {}) {
                     throw err;
                 }
 
-                // Etherpad delete
+                // Etherpad delete — best-effort so Etherpad outage does not block topic deletion (#371)
                 try {
                     await cosEtherpad.deleteTopic(topicId);
                 } catch (err) {
                     if (!err.message || err.message !== 'padID does not exist') {
-                        logger.error('Failed to delete Etherpad for topic', err);
-                        throw err;
+                        logger.error('Failed to delete Etherpad for topic, continuing topic deletion', topicId, err);
                     }
                 }
 

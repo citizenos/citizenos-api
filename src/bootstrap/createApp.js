@@ -18,6 +18,9 @@ const passport = require('passport');
 
 const createRuntime = require('./createRuntime');
 const createVoteReminderJob = require('../domains/activity/jobs/voteReminder.job');
+const createIpRetentionJob = require('../domains/activity/jobs/ipRetention.job');
+const requestIdMiddleware = require('../../libs/middleware/requestId');
+const { HEADER_NAME: REQUEST_ID_HEADER, getRequestId, runWithRequestId } = require('../shared/utils/requestContext');
 
 const API_ROUTE_DOMAINS = Object.freeze({
     'activity.js': ['queries', 'activity'],
@@ -150,18 +153,30 @@ function createApp (options = {}) {
 
     app.set('rateLimiter', rateLimiter);
     app.set('speedLimiter', speedLimiter);
+    app.set('x-powered-by', false);
+    app.use(requestIdMiddleware);
+
     if (['development', 'test'].includes(app.get('env')) || config.api?.enableSwagger === true) {
         app.use('/documentation', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
     }
 
-    app.set('x-powered-by', false);
-
-    const reqLogger = morgan(config.logging.morgan.format, { // HTTP request logger - https://github.com/expressjs/morgan
-        stream: {
-            write: function (str) {
-                logger.info(str);
+    const morganFormatSpec = config.logging.morgan.format;
+    const morganFormat = typeof morganFormatSpec === 'function'
+        ? morganFormatSpec
+        : (typeof morgan[morganFormatSpec] === 'function'
+            ? morgan[morganFormatSpec]
+            : morgan.compile(typeof morgan[morganFormatSpec] === 'string' ? morgan[morganFormatSpec] : morganFormatSpec));
+    const reqLogger = morgan(function (tokens, req, res) { // HTTP request logger - https://github.com/expressjs/morgan
+        const line = morganFormat(tokens, req, res);
+        if (line != null) {
+            const logLine = `${line}\n`;
+            if (req.id && !getRequestId()) {
+                runWithRequestId(req.id, () => logger.info(logLine));
+            } else {
+                logger.info(logLine);
             }
         }
+        return null;
     });
     app.use(reqLogger);
 
@@ -181,6 +196,13 @@ function createApp (options = {}) {
     corsOptions.origin.forEach(function (pattern, i) {
         corsOptions.origin[i] = new RegExp(pattern, 'i');
     });
+    const exposedHeaders = Array.isArray(corsOptions.exposedHeaders)
+        ? corsOptions.exposedHeaders.slice()
+        : (corsOptions.exposedHeaders ? [corsOptions.exposedHeaders] : []);
+    if (!exposedHeaders.some((header) => String(header).toLowerCase() === REQUEST_ID_HEADER.toLowerCase())) {
+        exposedHeaders.push(REQUEST_ID_HEADER);
+    }
+    corsOptions.exposedHeaders = exposedHeaders;
     const corsMiddleware = cors(corsOptions);
     app.use(corsPaths, corsMiddleware); // CORS
     app.options(corsPaths, corsMiddleware); // Enable CORS preflight - https://github.com/expressjs/cors#enabling-cors-pre-flight
@@ -300,6 +322,19 @@ function createApp (options = {}) {
         app.set('cronTasks', cronTasks);
         if (logger && typeof logger.info === 'function') {
             logger.info('Inline voteReminder job enabled in HTTP process', { voteReminderCron });
+        }
+    }
+
+    const enableInlineIpRetention = options.enableInlineIpRetention ?? (process.env.ENABLE_INLINE_IP_RETENTION === 'true');
+    if (enableInlineIpRetention && enabledDomains.has('activity')) {
+        const ipRetentionCron = options.ipRetentionCron ?? (process.env.IP_RETENTION_CRON || '0 3 * * *');
+        const ipRetentionJob = createIpRetentionJob(app);
+        ipRetentionJob.start(ipRetentionCron);
+        const cronTasks = app.get('cronTasks') || [];
+        cronTasks.push(ipRetentionJob);
+        app.set('cronTasks', cronTasks);
+        if (logger && typeof logger.info === 'function') {
+            logger.info('Inline ipRetention job enabled in HTTP process', { ipRetentionCron });
         }
     }
 

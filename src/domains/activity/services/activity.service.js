@@ -177,14 +177,32 @@ module.exports = function createActivityService (app, deps = {}) {
         });
     };
 
+    /**
+     * Rows that parseActivitiesResults() never returns (anonymous actor, draft object).
+     * They have to be excluded in SQL, otherwise LIMIT/OFFSET counts them and a page comes back shorter than requested.
+     */
+    const FEED_VISIBLE_SQL = `AND (a.data#>'{actor, id}') IS DISTINCT FROM 'null'::jsonb AND (
+        COALESCE(a.data#>>'{object, status}', '') <> 'draft'
+        OR (
+            a.data->>'type' = 'Update'
+            AND jsonb_typeof(a.data->'result') = 'array'
+            AND EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(a.data->'result') elem
+                WHERE elem->>'path' = '/status'
+                  AND COALESCE(elem->>'value', '') <> 'draft'
+            )
+        )
+    )`;
+
     const buildBranchFilterSql = function (filters, userId) {
         if (filters.length) {
-            return `AND (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters))`;
+            return `AND (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters)) ${FEED_VISIBLE_SQL}`;
         }
         if (userId) {
-            return `AND (a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text))`;
+            return `AND (a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text)) ${FEED_VISIBLE_SQL}`;
         }
-        return `AND COALESCE(a.data#>>'{object, @type}', '') <> 'UserNotificationSettings'`;
+        return `AND COALESCE(a.data#>>'{object, @type}', '') <> 'UserNotificationSettings' ${FEED_VISIBLE_SQL}`;
     };
 
     const getUserLastActivityView = async function (userId) {
@@ -401,9 +419,19 @@ module.exports = function createActivityService (app, deps = {}) {
         let activities = allActivities.filter((it) => it.data.actor.id !== null);
 
         /**
-         * Filter out activities with draft status.
+         * Filter out activities with draft status (unless transitioning out of draft).
          */
-        activities = activities.filter((it) => it.data.object.status !== 'draft');
+        const isDraftFeedActivity = (it) => {
+            if (it.data?.object?.status !== 'draft') return false;
+            if (it.data?.type === 'Update' && Array.isArray(it.data.result)) {
+                const statusPatch = [...it.data.result].reverse().find((item) => item && item.path === '/status');
+                if (statusPatch && statusPatch.value !== undefined) {
+                    return statusPatch.value === 'draft';
+                }
+            }
+            return true;
+        };
+        activities = activities.filter((it) => !isDraftFeedActivity(it));
 
         const returnList = [];
         activities.forEach(function (activity) {

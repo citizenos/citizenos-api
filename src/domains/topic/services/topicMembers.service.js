@@ -506,10 +506,12 @@ module.exports = function createTopicMembersService (app, { getById }) {
         }
 
         const groupIdsToInvite = [];
+        let topicStatus = null;
         const activityContextStr = getActivityContextStr(activityContext);
 
         await db.transaction(async function (t) {
             const topic = await getById(topicId, null, { transaction: t });
+            topicStatus = topic?.status || null;
             const existingMembers = await TopicMemberGroup.findAll({
                 where: {
                     topicId: topicId,
@@ -563,7 +565,7 @@ module.exports = function createTopicMembersService (app, { getById }) {
             await Promise.all(memberGroupActivities);
         });
 
-        if (groupIdsToInvite.length) {
+        if (groupIdsToInvite.length && topicStatus !== Topic.STATUSES.draft) {
             try {
                 const emailResult = await emailLib.sendTopicMemberGroupCreate(groupIdsToInvite, userId, topicId);
                 if (emailResult && emailResult.errors) {

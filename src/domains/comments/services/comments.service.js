@@ -253,7 +253,7 @@ module.exports = function createCommentsService (app, deps = {}) {
                         c."deletedReasonType"::text,
                         c."deletedReasonText",
                         jsonb_build_object('id', c."deletedByReportId") as report,
-                        jsonb_build_object('up', jsonb_build_object('count', COALESCE(cvu.sum, 0), 'selected', COALESCE(cvus.selected, false)), 'down', jsonb_build_object('count', COALESCE(cvd.sum, 0), 'selected', COALESCE(cvds.selected, false)), 'count', COALESCE(cvu.sum, 0) + COALESCE(cvd.sum, 0)) as votes,
+                        jsonb_build_object('up', jsonb_build_object('count', COALESCE(cv_agg.up_sum, 0), 'selected', COALESCE(cv_agg.up_selected, false)), 'down', jsonb_build_object('count', COALESCE(cv_agg.down_sum, 0), 'selected', COALESCE(cv_agg.down_selected, false)), 'count', COALESCE(cv_agg.up_sum, 0) + COALESCE(cv_agg.down_sum, 0)) as votes,
                         to_char(c."createdAt" at time zone 'UTC', :dateFormat) as "createdAt",
                         to_char(c."updatedAt" at time zone 'UTC', :dateFormat) as "updatedAt",
                         to_char(c."deletedAt" at time zone 'UTC', :dateFormat) as "deletedAt",
@@ -262,18 +262,15 @@ module.exports = function createCommentsService (app, deps = {}) {
                         LEFT JOIN "Users" u ON (u.id = c."creatorId")
                         LEFT JOIN "UserConnections" uc ON (u.id = uc."userId" AND uc."connectionId" = 'esteid')
                         LEFT JOIN "Users" dbu ON (dbu.id = c."deletedById")
-                        LEFT JOIN (
-                            SELECT SUM(value), "commentId" FROM "CommentVotes" WHERE value > 0 GROUP BY "commentId"
-                        ) cvu ON (cvu."commentId" = c.id)
-                        LEFT JOIN (
-                            SELECT "commentId", value, true AS selected FROM "CommentVotes" WHERE value > 0 AND "creatorId"=:userId
-                        ) cvus ON (c.id = cvus."commentId")
-                        LEFT JOIN (
-                            SELECT SUM(ABS(value)), "commentId" FROM "CommentVotes" WHERE value < 0 GROUP BY "commentId"
-                        ) cvd ON (cvd."commentId" = c.id)
-                        LEFT JOIN (
-                            SELECT "commentId", true AS selected FROM "CommentVotes" WHERE value < 0 AND "creatorId"=:userId
-                        ) cvds ON (c.id = cvds."commentId")
+                        LEFT JOIN LATERAL (
+                            SELECT
+                                COALESCE(SUM(CASE WHEN cv.value > 0 THEN cv.value ELSE 0 END), 0) AS up_sum,
+                                COALESCE(SUM(CASE WHEN cv.value < 0 THEN ABS(cv.value) ELSE 0 END), 0) AS down_sum,
+                                BOOL_OR(cv.value > 0 AND cv."creatorId" = :userId) AS up_selected,
+                                BOOL_OR(cv.value < 0 AND cv."creatorId" = :userId) AS down_selected
+                            FROM "CommentVotes" cv
+                            WHERE cv."commentId" = c.id
+                        ) cv_agg ON true
                         WHERE c.id = $1
                     UNION ALL
                     SELECT
@@ -291,7 +288,7 @@ module.exports = function createCommentsService (app, deps = {}) {
                         c."deletedReasonType"::text,
                         c."deletedReasonText",
                         jsonb_build_object('id', c."deletedByReportId") as report,
-                        jsonb_build_object('up', jsonb_build_object('count', COALESCE(cvu.sum, 0), 'selected', COALESCE(cvus.selected, false)), 'down', jsonb_build_object('count', COALESCE(cvd.sum, 0), 'selected', COALESCE(cvds.selected, false)), 'count', COALESCE(cvu.sum, 0) + COALESCE(cvd.sum, 0)) as votes,
+                        jsonb_build_object('up', jsonb_build_object('count', COALESCE(cv_agg.up_sum, 0), 'selected', COALESCE(cv_agg.up_selected, false)), 'down', jsonb_build_object('count', COALESCE(cv_agg.down_sum, 0), 'selected', COALESCE(cv_agg.down_selected, false)), 'count', COALESCE(cv_agg.up_sum, 0) + COALESCE(cv_agg.down_sum, 0)) as votes,
                         to_char(c."createdAt" at time zone 'UTC', :dateFormat) as "createdAt",
                         to_char(c."updatedAt" at time zone 'UTC', :dateFormat) as "updatedAt",
                         to_char(c."deletedAt" at time zone 'UTC', :dateFormat) as "deletedAt",
@@ -301,18 +298,15 @@ module.exports = function createCommentsService (app, deps = {}) {
                         LEFT JOIN "Users" u ON (u.id = c."creatorId")
                         LEFT JOIN "UserConnections" uc ON (u.id = uc."userId" AND uc."connectionId" = 'esteid')
                         LEFT JOIN "Users" dbu ON (dbu.id = c."deletedById")
-                        LEFT JOIN (
-                            SELECT SUM(value), "commentId" FROM "CommentVotes" WHERE value > 0 GROUP BY "commentId"
-                        ) cvu ON (cvu."commentId" = c.id)
-                        LEFT JOIN (
-                            SELECT "commentId", value, true AS selected FROM "CommentVotes" WHERE value > 0 AND "creatorId" = :userId
-                        ) cvus ON (cvus."commentId" = c.id)
-                        LEFT JOIN (
-                            SELECT SUM(ABS(value)), "commentId" FROM "CommentVotes" WHERE value < 0 GROUP BY "commentId"
-                        ) cvd ON (cvd."commentId" = c.id)
-                        LEFT JOIN (
-                            SELECT "commentId", true AS selected FROM "CommentVotes" WHERE value < 0 AND "creatorId" = :userId
-                        ) cvds ON (cvds."commentId" = c.id)
+                        LEFT JOIN LATERAL (
+                            SELECT
+                                COALESCE(SUM(CASE WHEN cv.value > 0 THEN cv.value ELSE 0 END), 0) AS up_sum,
+                                COALESCE(SUM(CASE WHEN cv.value < 0 THEN ABS(cv.value) ELSE 0 END), 0) AS down_sum,
+                                BOOL_OR(cv.value > 0 AND cv."creatorId" = :userId) AS up_selected,
+                                BOOL_OR(cv.value < 0 AND cv."creatorId" = :userId) AS down_selected
+                            FROM "CommentVotes" cv
+                            WHERE cv."commentId" = c.id
+                        ) cv_agg ON true
                 ),`, db.dialect, {
                 userId: userId,
                 dateFormat: 'YYYY-MM-DDThh24:mi:ss.msZ'
@@ -700,8 +694,8 @@ module.exports = function createCommentsService (app, deps = {}) {
                     `
                     SELECT tc."up.count", tc."down.count", COALESCE(cvus.selected, false) as "up.selected", COALESCE(cvds.selected, false) as "down.selected"
                     FROM ( ${tcSelect} ) tc
-                    LEFT JOIN (SELECT "commentId", "creatorId", value, true AS selected FROM "CommentVotes" WHERE value > 0 AND "creatorId" = :userId) cvus ON (tc."commentId" = cvus."commentId")
-                    LEFT JOIN (SELECT "commentId", "creatorId", value, true AS selected FROM "CommentVotes" WHERE value < 0 AND "creatorId" = :userId) cvds ON (tc."commentId" = cvds."commentId");
+                    LEFT JOIN (SELECT "commentId", "creatorId", value, true AS selected FROM "CommentVotes" WHERE "commentId" = :commentId AND value > 0 AND "creatorId" = :userId) cvus ON (tc."commentId" = cvus."commentId")
+                    LEFT JOIN (SELECT "commentId", "creatorId", value, true AS selected FROM "CommentVotes" WHERE "commentId" = :commentId AND value < 0 AND "creatorId" = :userId) cvds ON (tc."commentId" = cvds."commentId");
                     `,
                     {
                         replacements,

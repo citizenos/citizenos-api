@@ -367,5 +367,10 @@ if (_isMainTestFile) suite('Activities', function () {
             };
             assert.deepEqual(message, expectedResult);
         });
+
+        test('Obsolete /api/test activity routes return 404 (#227)', async function () {
+            await request(app).get('/api/test/users/self/activities').expect(404);
+            await request(app).get('/api/test/old/users/self/activities').expect(404);
+        });
     });
 });

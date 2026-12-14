@@ -701,6 +701,7 @@ module.exports = function (app) {
             }
 
             await idea.save({ transaction: t });
+            idea.topicId = topicId;
 
             await cosActivities.createActivity(
                 idea,
@@ -747,6 +748,7 @@ module.exports = function (app) {
             }
 
             const ideation = idea.Ideation;
+            const wasDraft = idea.status === 'draft';
 
             // Authorization check
             if (idea.status === 'draft' || !ideation.allowAnonymous) {
@@ -771,20 +773,36 @@ module.exports = function (app) {
                 idea.demographics = null;
             }
 
+            const isPublishingDraft = wasDraft && idea.status !== 'draft';
+            const activityActor = {
+                type: 'User',
+                id: (ideation.allowAnonymous && idea.status !== 'draft') ? null : actorId,
+                ip: activityContext?.ip
+            };
             const activityIdea = Idea.build(idea.toJSON());
+            if (activityIdea.dataValues) {
+                delete activityIdea.dataValues.demographics;
+            }
             delete activityIdea.demographics;
+            activityIdea.topicId = topicId;
 
-            await cosActivities.updateActivity(
-                activityIdea,
-                null,
-                {
-                    type: 'User',
-                    id: (ideation.allowAnonymous && idea.status !== 'draft') ? null : actorId,
-                    ip: activityContext?.ip
-                },
-                activityContext?.path,
-                t
-            );
+            if (isPublishingDraft) {
+                await cosActivities.createActivity(
+                    activityIdea,
+                    ideation,
+                    activityActor,
+                    activityContext?.path,
+                    t
+                );
+            } else {
+                await cosActivities.updateActivity(
+                    activityIdea,
+                    null,
+                    activityActor,
+                    activityContext?.path,
+                    t
+                );
+            }
 
             await idea.save({ transaction: t });
             return await getIdeaById(ideaId, ideationId, actorId, null, t, false);

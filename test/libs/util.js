@@ -2,6 +2,7 @@
 
 const assert = require('chai').assert;
 const util = require('../../libs/util');
+const { runWithRequestId } = require('../../src/shared/utils/requestContext');
 
 suite('Util', function () {
 
@@ -121,6 +122,46 @@ suite('Util', function () {
             assert.include(calls[2].args[0].message, 'se******@example.com');
             assert.notInclude(calls[2].args[0].message, 'secret@example.com');
             assert.equal(calls[3].args[1], "WHERE email = 'se******@example.com'");
+        });
+
+        test('Prepends [req:<id>] only inside active request context and isolates concurrent async flows', async function () {
+            const calls = [];
+            const rawLogger = {
+                info: (...args) => calls.push({ level: 'info', args }),
+                error: (...args) => calls.push({ level: 'error', args }),
+                log: (...args) => calls.push({ level: 'log', args })
+            };
+            const wrapped = util.wrapLogger(rawLogger);
+
+            wrapped.info('Outside request');
+            assert.deepEqual(calls[0].args, ['Outside request']);
+
+            runWithRequestId('req-test-1', () => {
+                wrapped.info('Hello %s', 'secret@example.com');
+                wrapped.error(new Error('Failure for secret@example.com'));
+                wrapped.log('warn', 'Logged via log()');
+            });
+
+            assert.equal(calls[1].args[0], '[req:req-test-1] Hello %s');
+            assert.equal(calls[1].args[1], 'se******@example.com');
+            assert.equal(calls[2].args[0], '[req:req-test-1]');
+            assert.instanceOf(calls[2].args[1], Error);
+            assert.include(calls[2].args[1].message, 'se******@example.com');
+            assert.deepEqual(calls[3].args, ['warn', '[req:req-test-1] Logged via log()']);
+
+            await Promise.all([
+                runWithRequestId('req-concurrent-a', async () => {
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                    wrapped.info('Done A');
+                }),
+                runWithRequestId('req-concurrent-b', async () => {
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    wrapped.info('Done B');
+                })
+            ]);
+
+            assert.deepEqual(calls[4].args, ['[req:req-concurrent-b] Done B']);
+            assert.deepEqual(calls[5].args, ['[req:req-concurrent-a] Done A']);
         });
 
     });

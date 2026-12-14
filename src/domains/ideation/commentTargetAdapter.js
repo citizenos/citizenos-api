@@ -138,8 +138,8 @@ module.exports = function createIdeaCommentTargetAdapter (app) {
         const tcSelect = `
             SELECT dc."commentId", COALESCE(cvu.count, 0) as "up.count", COALESCE(cvd.count, 0) as "down.count"
             FROM "${tableName}" dc
-            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE value > 0 GROUP BY "commentId") cvu ON dc."commentId" = cvu."commentId"
-            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes"  WHERE value < 0 GROUP BY "commentId") cvd ON dc."commentId" = cvd."commentId"
+            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE "commentId" = :commentId AND value > 0 GROUP BY "commentId") cvu ON dc."commentId" = cvu."commentId"
+            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE "commentId" = :commentId AND value < 0 GROUP BY "commentId") cvd ON dc."commentId" = cvd."commentId"
             WHERE dc."ideaId" = :parentId AND dc."commentId" = :commentId
             GROUP BY dc."commentId", cvu.count, cvd.count
         `;
