@@ -1,6 +1,8 @@
 'use strict';
 
+const validator = require('validator');
 const DomainError = require('../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../shared/utils/pagination');
 
 /**
  * Query model for Topic read views (`readPublicTopic`, `readAuthTopic`) and topic listings
@@ -636,10 +638,8 @@ module.exports = function createTopicReadModelQuery (app) {
         const votesFacade = getVotesFacade();
         const limitDefault = 26;
         const limitMax = 500;
-        const offset = parseInt(queryParams.offset, 10) ? parseInt(queryParams.offset, 10) : 0;
-        let limit = parseInt(queryParams.limit, 10) ? parseInt(queryParams.limit, 10) : limitDefault;
-
-        if (limit > limitMax) limit = limitDefault;
+        const offset = parseOffset(queryParams.offset, 0);
+        const limit = parseLimit(queryParams.limit, limitDefault, limitMax);
 
         let include = queryParams.include;
 
@@ -1037,10 +1037,8 @@ module.exports = function createTopicReadModelQuery (app) {
         const country = queryParams.country;
         const language = queryParams.language;
 
-        const offset = parseInt(queryParams.offset, 10) ? parseInt(queryParams.offset, 10) : 0;
-        let limit = parseInt(queryParams.limit, 10) ? parseInt(queryParams.limit, 10) : limitDefault;
-
-        if (limit > limitMax) limit = limitDefault;
+        const offset = parseOffset(queryParams.offset, 0);
+        const limit = parseLimit(queryParams.limit, limitDefault, limitMax);
 
         let statuses = queryParams.statuses;
         if (statuses && !Array.isArray(statuses)) {
@@ -1138,6 +1136,9 @@ module.exports = function createTopicReadModelQuery (app) {
         if (sourcePartnerId) {
             if (!Array.isArray(sourcePartnerId)) {
                 sourcePartnerId = [sourcePartnerId];
+            }
+            if (sourcePartnerId.some((id) => typeof id !== 'string' || !validator.isUUID(id))) {
+                throw DomainError.badRequest('Invalid value for property "sourcePartnerId".');
             }
             where += ' AND t."sourcePartnerId" IN (:partnerId)';
         }

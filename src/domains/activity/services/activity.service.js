@@ -1,5 +1,7 @@
 'use strict';
 
+const { MAX_OFFSET, parseLimit, parseOffset, parsePage } = require('../../../shared/utils/pagination');
+
 /**
  * Activity API-s
  */
@@ -678,9 +680,8 @@ module.exports = function createActivityService (app, deps = {}) {
             if (req.user && !visibility) {
                 userId = req.user.userId;
             }
-            const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-            let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
-            if (limit > limitMax || limit < 1) limit = limitDefault;
+            const offset = parseOffset(req.query.offset, 0);
+            const limit = parseLimit(req.query.limit, limitDefault, limitMax);
             const branchLimit = limit + offset;
 
             const visibilityCondition = visibility ? 't.visibility = :visibility AND' : '';
@@ -878,15 +879,14 @@ module.exports = function createActivityService (app, deps = {}) {
                 return res.badRequest('Invalid sourcePartnerId');
             }
 
-            const page = parseInt(req.query.page, 10);
-            let offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-            let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
+            const page = parsePage(req.query.page, null);
+            let offset = parseOffset(req.query.offset, 0);
+            let limit = parseLimit(req.query.limit, limitDefault, limitMax);
 
-            if (page && page > 0) {
-                offset = page * limitDefault - limitDefault;
+            if (page) {
+                offset = Math.min((page - 1) * limitDefault, MAX_OFFSET);
                 limit = limitDefault;
             }
-            if (limit > limitMax || limit < 1) limit = limitDefault;
 
             const branchLimit = limit + offset;
             const include = normalizeIncludeList(req, visibility);
@@ -1070,9 +1070,8 @@ module.exports = function createActivityService (app, deps = {}) {
             if (req.user && !visibility) {
                 userId = req.user.userId;
             }
-            const offset = parseInt(req.query.offset, 10) ? parseInt(req.query.offset, 10) : 0;
-            let limit = parseInt(req.query.limit, 10) ? parseInt(req.query.limit, 10) : limitDefault;
-            if (limit > limitMax || limit < 1) limit = limitDefault;
+            const offset = parseOffset(req.query.offset, 0);
+            const limit = parseLimit(req.query.limit, limitDefault, limitMax);
             const branchLimit = limit + offset;
 
             const visibilityCondition = visibility ? 'g.visibility = :visibility AND' : '';
