@@ -1,5 +1,7 @@
 'use strict';
 
+const { MAX_OFFSET, parseLimit, parseOffset, parsePage } = require('../shared/utils/pagination');
+
 module.exports = function (app) {
     const models = app.get('models');
     const db = models.sequelize;
@@ -25,10 +27,11 @@ module.exports = function (app) {
 
         let include = query.include;
         const fields = [];
-        let limit = parseInt(query.limit, 10) ? parseInt(query.limit, 10) : limitDefault;
-        if (limit > limitMax || limit < 1) limit = limitDefault;
-        const page = parseInt(query.page, 10) ? parseInt(query.page, 10) : 1;
-        const offset = query.offset || (page * limit) - limit;
+        const limit = parseLimit(query.limit, limitDefault, limitMax);
+        const page = parsePage(query.page, 1);
+        const offset = (query.offset !== undefined && query.offset !== '')
+            ? parseOffset(query.offset, 0)
+            : Math.min((page - 1) * limit, MAX_OFFSET);
         const params = Object.keys(query);
         let statuses;
         let queryStatuses = query.statuses;

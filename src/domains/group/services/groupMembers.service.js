@@ -1,6 +1,7 @@
 'use strict';
 
 const DomainError = require('../../../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
 
 /**
  * Group member user listing queries.
@@ -28,10 +29,8 @@ module.exports = function createGroupMembersService (app) {
 
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let safeSortOrder = sortOrder || 'ASC';
         if (safeSortOrder && ['asc', 'desc'].indexOf(safeSortOrder.toLowerCase()) === -1) {
@@ -126,10 +125,8 @@ module.exports = function createGroupMembersService (app) {
     const listAuthMemberUsers = async function ({ groupId, isAdmin = false, offset, limit, search, orderBy, order, include }) {
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let safeSortOrder = order || 'ASC';
         if (safeSortOrder && ['asc', 'desc'].indexOf(safeSortOrder.toLowerCase()) === -1) {

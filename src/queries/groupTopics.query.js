@@ -1,6 +1,7 @@
 'use strict';
 
 const DomainError = require('../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../shared/utils/pagination');
 
 /**
  * Query model for listing Topics belonging to a Group.
@@ -36,11 +37,9 @@ module.exports = function createGroupTopicsQuery (app) {
             throw DomainError.notFound();
         }
 
-        const offset = parseInt(query.offset, 10) ? parseInt(query.offset, 10) : 0;
+        const offset = parseOffset(query.offset, 0);
         const search = query.search;
-        let limit = parseInt(query.limit, 10) ? parseInt(query.limit, 10) : limitDefault;
-        if (limit > limitMax) limit = limitMax;
-        if (limit < 1) limit = limitDefault;
+        const limit = parseLimit(query.limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let where = '';
         let join = '';

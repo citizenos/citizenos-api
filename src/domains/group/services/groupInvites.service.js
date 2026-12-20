@@ -1,6 +1,7 @@
 'use strict';
 
 const DomainError = require('../../../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
 
 /**
  * Group user invitation workflows.
@@ -272,10 +273,8 @@ module.exports = function createGroupInvitesService (app) {
     const listPendingInvites = async function ({ groupId, userId, offset, limit, search }) {
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let where = '';
         if (search) {
