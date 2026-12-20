@@ -153,6 +153,17 @@ module.exports = function createIdeaCommentTargetAdapter (app) {
     const getModerateInclude = () => [];
 
     const resolveActivityTarget = async (comment, parentRef = {}, transaction) => {
+        const idea = await Idea.findOne({
+            where: { id: parentRef.ideaId },
+            transaction
+        });
+        if (idea) {
+            idea.topicId = parentRef.topicId;
+            if (idea.dataValues) {
+                idea.dataValues.topicId = parentRef.topicId;
+            }
+            return idea;
+        }
         return await Topic.findOne({
             where: { id: parentRef.topicId },
             transaction

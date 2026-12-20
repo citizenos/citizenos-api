@@ -151,7 +151,7 @@ module.exports = function createCommentsService (app, deps = {}) {
                     );
                 }
 
-                await getTopicFacade().ensureParticipant(targetEntity ? targetEntity.id : topicId, userId, t);
+                await getTopicFacade().ensureParticipant(topicId, userId, t);
 
                 await adapter.linkCommentToTarget(comment.id, parentRef, t);
 
