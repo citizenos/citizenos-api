@@ -797,7 +797,13 @@ module.exports = function createTopicReadModelQuery (app) {
                     orderSql += ` t."updatedAt" DESC `;
             }
         } else {
-            orderSql += ` t."updatedAt" DESC `;
+            orderSql += ` CASE WHEN t.status = 'ideation' THEN 1
+                WHEN t.status = 'inProgress' THEN 2
+                WHEN t.status = 'voting' THEN 3
+                WHEN t.status = 'followUp' THEN 4
+                WHEN t.status = 'draft' THEN 5
+                ELSE 6
+            END ASC, t."updatedAt" DESC `;
         }
 
         // Raw SQL: paginated user topics with permission-gated join tokens, group membership aggregation, and window countTotal
@@ -1175,10 +1181,11 @@ module.exports = function createTopicReadModelQuery (app) {
                     c.company as "creator.company",
                     t."memberCount" as "members.users.count",
                     COALESCE(mgc.count, 0) as "members.groups.count",
-                    CASE WHEN t.status = 'voting' THEN 1
+                    CASE WHEN t.status = 'ideation' THEN 1
                         WHEN t.status = 'inProgress' THEN 2
-                        WHEN t.status = 'followUp' THEN 3
-                    ELSE 4
+                        WHEN t.status = 'voting' THEN 3
+                        WHEN t.status = 'followUp' THEN 4
+                    ELSE 5
                     END AS "order",
                     tv."voteId",
                     t."commentCount" AS "comments.count",

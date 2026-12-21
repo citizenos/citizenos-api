@@ -18,6 +18,7 @@ module.exports = function createGroupRequestsService (app) {
 
     const Group = models.Group;
     const Topic = models.Topic;
+    const User = models.User;
     const TopicMemberGroup = models.TopicMemberGroup;
     const GroupMemberUser = models.GroupMemberUser;
     const Request = models.Request;
@@ -142,9 +143,21 @@ module.exports = function createGroupRequestsService (app) {
             },
             include: [
                 {
+                    model: User,
+                    as: 'creator',
+                    attributes: ['id', 'name', 'company']
+                },
+                {
                     model: Topic,
-                    attributes: ['id', 'title', 'visibility'],
-                    required: true
+                    attributes: ['id', 'title', 'visibility', 'creatorId'],
+                    required: true,
+                    include: [
+                        {
+                            model: User,
+                            as: 'creator',
+                            attributes: ['id', 'name', 'company']
+                        }
+                    ]
                 }
             ]
         });
