@@ -94,19 +94,22 @@ module.exports = function createDiscussionCommentTargetAdapter (app) {
             offset: safeOffset
         });
 
+        const countFilter = parentRef.discussionId ? ' AND jm."discussionId" = :discussionId' : '';
         const countSql = `
             SELECT c.type, COUNT(c.type)
             FROM "${tableName}" jm
             JOIN "TopicDiscussions" td ON td."discussionId" = jm."discussionId"
             JOIN "Comments" c ON jm."commentId" = c.id
-            WHERE td."topicId" = :topicId
+            WHERE td."topicId" = :topicId${countFilter}
             GROUP BY c.type;
         `;
 
         return {
             selectSql,
             countSql,
-            countReplacements: { topicId: parentRef.topicId }
+            countReplacements: parentRef.discussionId
+                ? { topicId: parentRef.topicId, discussionId: parentRef.discussionId }
+                : { topicId: parentRef.topicId }
         };
     };
 

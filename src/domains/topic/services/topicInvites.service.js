@@ -320,6 +320,12 @@ module.exports = function createTopicInvitesService (app, { getById, _hasPermiss
                     JOIN "Users" u ON u.id = tiu."userId"
                     LEFT JOIN "UserConnections" uc ON (uc."userId" = tiu."userId" AND uc."connectionId" = 'esteid')
                     WHERE tiu."topicId" = :topicId AND tiu."deletedAt" IS NULL AND tiu."expiresAt" > NOW()
+                    AND NOT EXISTS (
+                        SELECT 1 FROM "TopicMemberUsers" tmu
+                        WHERE tmu."topicId" = tiu."topicId"
+                          AND tmu."userId" = tiu."userId"
+                          AND tmu."deletedAt" IS NULL
+                    )
                     ${where}
                     ${sortSql}
                     LIMIT :limit
