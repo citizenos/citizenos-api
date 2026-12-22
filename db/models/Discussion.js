@@ -41,9 +41,13 @@ module.exports = function (sequelize, Sequelize) {
                 allowNull: true,
                 comment: 'Deadline for the discussion. If NULL then no deadline at all.',
                 validate: {
-                    isAfter: {
-                        args: [new Date().toString()],
-                        msg: 'Discussion deadline must be in the future.'
+                    isFutureDeadline(value) {
+                        if (value === null || value === undefined) return;
+                        if (!this.isNewRecord && !this.changed('deadline')) return;
+                        const parsed = new Date(value);
+                        if (Number.isNaN(parsed.getTime()) || parsed <= new Date()) {
+                            throw new Error('Discussion deadline must be in the future.');
+                        }
                     }
                 }
             },

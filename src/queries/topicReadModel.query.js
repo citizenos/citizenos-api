@@ -991,38 +991,36 @@ module.exports = function createTopicReadModelQuery (app) {
                 delete topic.countTotal;
                 topic.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
 
-                if (include.indexOf('vote') > -1) {
-                    if (topic.vote.id) {
-                        const options = [];
-                        if (topic.vote.options) {
-                            topic.vote.options.forEach(function (voteOption) {
-                                const o = {};
-                                const optText = voteOption.split(':');
-                                o.id = optText[0];
-                                o.value = optText[1];
-                                o.ideaId = optText[2] || null;
-                                let voteResult = 0;
-                                if (voteResults && voteResults.length) {
-                                    voteResult = voteResults.find(opt => opt.optionId === optText[0]);
-                                    if (voteResult) {
-                                        o.voteCount = parseInt(voteResult.voteCount, 10);
-                                        if (voteResult.selected) {
-                                            o.selected = voteResult.selected;
-                                        }
+                if (!topic.vote || !topic.vote.id) {
+                    delete topic.vote;
+                } else if (include.indexOf('vote') > -1) {
+                    const options = [];
+                    if (topic.vote.options) {
+                        topic.vote.options.forEach(function (voteOption) {
+                            const o = {};
+                            const optText = voteOption.split(':');
+                            o.id = optText[0];
+                            o.value = optText[1];
+                            o.ideaId = optText[2] || null;
+                            let voteResult = 0;
+                            if (voteResults && voteResults.length) {
+                                voteResult = voteResults.find(opt => opt.optionId === optText[0]);
+                                if (voteResult) {
+                                    o.voteCount = parseInt(voteResult.voteCount, 10);
+                                    if (voteResult.selected) {
+                                        o.selected = voteResult.selected;
                                     }
-                                    topic.vote.votersCount = voteResults[0].votersCount;
                                 }
+                                topic.vote.votersCount = voteResults[0].votersCount;
+                            }
 
-                                options.push(o);
-                            });
-                        }
-                        topic.vote.options = {
-                            count: options.length,
-                            rows: options
-                        };
-                    } else {
-                        delete topic.vote;
+                            options.push(o);
+                        });
                     }
+                    topic.vote.options = {
+                        count: options.length,
+                        rows: options
+                    };
                 }
             });
             result.rows = rows;
