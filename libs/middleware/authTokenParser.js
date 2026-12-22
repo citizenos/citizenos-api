@@ -43,6 +43,12 @@ module.exports = function (req, res, next) {
     if (token) {
         jwt.verify(token, config.session.publicKey, {algorithms: [config.session.algorithm]}, async function (err, tokenData) {
             if (err) {
+                if (cookieAuthorization && token === cookieAuthorization) {
+                    res.clearCookie(config.session.name, {
+                        path: config.session.cookie.path,
+                        domain: config.session.cookie.domain
+                    });
+                }
                 if (err.name === 'TokenExpiredError') {
                     logger.info('loginCheck - JWT token has expired', req.method, req.path, err);
 

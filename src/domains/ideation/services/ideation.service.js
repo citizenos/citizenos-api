@@ -611,6 +611,7 @@ module.exports = function (app) {
 
             const updatedIdeation = await getById(ideationId, t);
 
+            ideation.topicId = topicId;
             await cosActivities.updateActivity(
                 ideation,
                 oldIdeation,
@@ -850,6 +851,7 @@ module.exports = function (app) {
             idea.deletedById = actorId;
             await idea.save({ transaction: t });
 
+            idea.topicId = topicId;
             await cosActivities.deleteActivity(
                 idea,
                 idea.Ideation,

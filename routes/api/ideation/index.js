@@ -201,12 +201,12 @@ module.exports = function (app) {
 
             const data = {};
             fieldsAllowed.forEach((field) => {
-                if (req.body[field] !== undefined && req.body[field] !== null) {
-                    if (field === 'deadline') {
-                        data[field] = new Date(req.body[field]);
-                    } else {
-                        data[field] = req.body[field];
+                if (field === 'deadline') {
+                    if (req.body.deadline !== undefined) {
+                        data.deadline = req.body.deadline ? new Date(req.body.deadline) : null;
                     }
+                } else if (req.body[field] !== undefined && req.body[field] !== null) {
+                    data[field] = req.body[field];
                 }
             });
 

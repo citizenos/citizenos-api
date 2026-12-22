@@ -43,6 +43,11 @@ module.exports = function createUserService (app) {
                 }
             }
 
+            if (imageUrl && imageUrl.link) {
+                const sep = imageUrl.link.includes('?') ? '&' : '?';
+                imageUrl.link = `${imageUrl.link}${sep}v=${Date.now()}`;
+            }
+
             await User.update(
                 {
                     imageUrl: imageUrl.link

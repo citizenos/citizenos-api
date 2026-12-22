@@ -134,6 +134,11 @@ module.exports = function createDiscussionService (app) {
     const update = async function (discussionInstance, topic, fields, body, actor, t) {
         fields.forEach((field) => {
             if (Object.prototype.hasOwnProperty.call(body, field)) {
+                if (field === 'deadline') {
+                    const incomingTime = body[field] ? new Date(body[field]).getTime() : null;
+                    const currentTime = discussionInstance[field] ? new Date(discussionInstance[field]).getTime() : null;
+                    if (incomingTime === currentTime) return;
+                }
                 discussionInstance[field] = body[field];
             }
         });

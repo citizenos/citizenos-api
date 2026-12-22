@@ -227,8 +227,8 @@ module.exports = function createCommentsService (app, deps = {}) {
 
             switch (orderBy) {
                 case orderByValues.rating:
-                    orderByComments = `votes->'up'->'count' DESC, votes->'up'->'count' ASC, "createdAt" DESC`;
-                    orderByReplies = `votes->'up'->'count' DESC, votes->'up'->'count' ASC, "createdAt" ASC`;
+                    orderByComments = `votes->'up'->'count' DESC, votes->'down'->'count' ASC, "createdAt" DESC`;
+                    orderByReplies = `votes->'up'->'count' DESC, votes->'down'->'count' ASC, "createdAt" ASC`;
                     break;
                 case orderByValues.popularity:
                     orderByComments = `votes->'count' DESC, "createdAt" DESC`;
@@ -387,7 +387,7 @@ module.exports = function createCommentsService (app, deps = {}) {
             const countRes = { pro: 0, con: 0, poi: 0, reply: 0, total: 0 };
             if (commentsCount.length) {
                 commentsCount[0].forEach((item) => {
-                    countRes[item.type] = item.count;
+                    countRes[item.type] = Number(item.count) || 0;
                 });
             }
             countRes.total = countRes.pro + countRes.con + countRes.poi + countRes.reply;

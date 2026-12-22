@@ -631,6 +631,11 @@ module.exports = function (app) {
             throw err;
         }
 
+        if (imageUrl && imageUrl.link) {
+            const sep = imageUrl.link.includes('?') ? '&' : '?';
+            imageUrl.link = `${imageUrl.link}${sep}v=${Date.now()}`;
+        }
+
         await Group.update(
             {
                 imageUrl: imageUrl.link

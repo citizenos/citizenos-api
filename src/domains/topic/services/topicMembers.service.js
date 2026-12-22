@@ -711,11 +711,34 @@ module.exports = function createTopicMembersService (app, { getById }) {
             );
 
         const row = topicMemberUsers && topicMemberUsers[0];
-        const topic = Topic.build(row ? row.Topic : {});
+        if (!row) {
+            const inheritedRows = await db.query(
+                `
+                SELECT gmu."groupId"
+                FROM "TopicMemberGroups" tmg
+                JOIN "GroupMemberUsers" gmu ON gmu."groupId" = tmg."groupId"
+                WHERE tmg."topicId" = :topicId
+                    AND gmu."userId" = :userId
+                    AND tmg."deletedAt" IS NULL
+                    AND gmu."deletedAt" IS NULL
+                LIMIT 1
+                `,
+                {
+                    replacements: { topicId, userId: memberId },
+                    type: db.QueryTypes.SELECT,
+                    raw: true
+                }
+            );
+            if (inheritedRows && inheritedRows.length > 0) {
+                throw DomainError.badRequest('Cannot remove a member inherited via a group.');
+            }
+            throw DomainError.notFound('Topic member not found.');
+        }
+        const topic = Topic.build(row.Topic);
         if (topic.status === Topic.STATUSES.closed && userId !== memberId) {
             throw DomainError.forbidden();
         }
-        const user = User.build(row ? row.User : {});
+        const user = User.build(row.User);
         topic.dataValues.id = topicId;
         user.dataValues.id = memberId;
         const activityContextStr = getActivityContextStr(activityContext);

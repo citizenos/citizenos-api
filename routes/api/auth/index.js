@@ -108,6 +108,17 @@ module.exports = function (app) {
         return res.ok({});
     }));
 
+    const appendQueryParam = (targetUrl, key, value) => {
+        try {
+            const parsed = new URL(targetUrl);
+            parsed.searchParams.set(key, value);
+            return parsed.toString();
+        } catch {
+            const sep = targetUrl.includes('?') ? '&' : '?';
+            return `${targetUrl}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+        }
+    };
+
     app.get('/api/auth/verify/:code', asyncMiddleware(async function (req, res) {
         const code = req.params.code;
         const token = req.query.token;
@@ -124,7 +135,7 @@ module.exports = function (app) {
         try {
             const verified = await verifyEmailByCode(code);
             if (!verified) {
-                return res.redirect(302, redirectSuccess + '?error=emailVerificationFailed');
+                return res.redirect(302, appendQueryParam(redirectSuccess, 'error', 'emailVerificationFailed'));
             }
 
             const { id, emailIsVerified } = verified;
@@ -136,12 +147,12 @@ module.exports = function (app) {
                     setAuthCookie(req, res, id);
                 }
 
-                return res.redirect(302, redirectSuccess);
+                return res.redirect(302, appendQueryParam(redirectSuccess, 'emailVerified', 'true'));
             }
         } catch (err) {
             logger.warn('Sequelize DB error', err);
 
-            return res.redirect(302, redirectSuccess + '?error=emailVerificationFailed');
+            return res.redirect(302, appendQueryParam(redirectSuccess, 'error', 'emailVerificationFailed'));
         }
     }));
 

@@ -21,7 +21,7 @@ module.exports = function (app) {
      *
      * @see /api/users/:userId/topics/:topicId/members/users "Auto accept" - Adds a Member to the Topic instantly and sends a notification to the User.
      */
-    app.post('/api/users/:userId/topics/:topicId/invites/users', loginCheck(), topicService.hasPermission(topicService.LEVELS.admin, false, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), rateLimiter(5, undefined, false), speedLimiter(1, false), asyncMiddleware(async function (req, res) {
+    app.post('/api/users/:userId/topics/:topicId/invites/users', loginCheck(), topicService.hasPermission(topicService.LEVELS.admin, false, [topicService.STATUSES.draft, topicService.STATUSES.ideation, topicService.STATUSES.inProgress, topicService.STATUSES.voting, topicService.STATUSES.followUp]), rateLimiter(50, undefined, false), speedLimiter(1, false), asyncMiddleware(async function (req, res) {
         const result = await topicService.createTopicUserInvites({
             topicId: req.params.topicId,
             userId: req.user.userId,

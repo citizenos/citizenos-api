@@ -49,7 +49,7 @@ module.exports = function (app) {
         return res.ok(group);
     }));
 
-    app.get('/api/users/:userId/groups/:groupId', hasPermission(groupService.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
+    app.get('/api/users/:userId/groups/:groupId', loginCheck(['partner']), hasPermission(groupService.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
         const group = await groupService.getById(req.params.groupId, req.user.userId);
         if (!group) return res.notFound();
         return res.ok(group);

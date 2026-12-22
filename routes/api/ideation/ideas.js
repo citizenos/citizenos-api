@@ -137,7 +137,7 @@ module.exports = function (app) {
     /**
      * Update an Idea
      */
-    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, null, [topicService.STATUSES.ideation]), async (req, res, next) => {
+    app.put('/api/users/:userId/topics/:topicId/ideations/:ideationId/ideas/:ideaId', loginCheck(['partner']), topicService.hasPermission(topicService.LEVELS.read, true, [topicService.STATUSES.ideation]), async (req, res, next) => {
         try {
             const sessToken = createHash('sha256').update(req.cookies[config.session.name]).digest('base64');
             const fieldsAllowed = ['statement', 'description', 'imageUrl', 'status', 'demographics'];

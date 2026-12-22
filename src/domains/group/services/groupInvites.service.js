@@ -316,6 +316,12 @@ module.exports = function createGroupInvitesService (app) {
                 JOIN "Users" u ON u.id = giu."userId"
                 LEFT JOIN "UserConnections" uc ON (uc."userId" = giu."userId" AND uc."connectionId" = 'esteid')
                 WHERE giu."groupId" = :groupId AND giu."deletedAt" IS NULL AND giu."expiresAt" > NOW()
+                AND NOT EXISTS (
+                    SELECT 1 FROM "GroupMemberUsers" gmu
+                    WHERE gmu."groupId" = giu."groupId"
+                      AND gmu."userId" = giu."userId"
+                      AND gmu."deletedAt" IS NULL
+                )
                 ${where}
                 ORDER BY u.name ASC
                 LIMIT :limit

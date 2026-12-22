@@ -797,7 +797,13 @@ module.exports = function createTopicReadModelQuery (app) {
                     orderSql += ` t."updatedAt" DESC `;
             }
         } else {
-            orderSql += ` t."updatedAt" DESC `;
+            orderSql += ` CASE WHEN t.status = 'ideation' THEN 1
+                WHEN t.status = 'inProgress' THEN 2
+                WHEN t.status = 'voting' THEN 3
+                WHEN t.status = 'followUp' THEN 4
+                WHEN t.status = 'draft' THEN 5
+                ELSE 6
+            END ASC, t."updatedAt" DESC `;
         }
 
         // Raw SQL: paginated user topics with permission-gated join tokens, group membership aggregation, and window countTotal
@@ -985,38 +991,36 @@ module.exports = function createTopicReadModelQuery (app) {
                 delete topic.countTotal;
                 topic.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
 
-                if (include.indexOf('vote') > -1) {
-                    if (topic.vote.id) {
-                        const options = [];
-                        if (topic.vote.options) {
-                            topic.vote.options.forEach(function (voteOption) {
-                                const o = {};
-                                const optText = voteOption.split(':');
-                                o.id = optText[0];
-                                o.value = optText[1];
-                                o.ideaId = optText[2] || null;
-                                let voteResult = 0;
-                                if (voteResults && voteResults.length) {
-                                    voteResult = voteResults.find(opt => opt.optionId === optText[0]);
-                                    if (voteResult) {
-                                        o.voteCount = parseInt(voteResult.voteCount, 10);
-                                        if (voteResult.selected) {
-                                            o.selected = voteResult.selected;
-                                        }
+                if (!topic.vote || !topic.vote.id) {
+                    delete topic.vote;
+                } else if (include.indexOf('vote') > -1) {
+                    const options = [];
+                    if (topic.vote.options) {
+                        topic.vote.options.forEach(function (voteOption) {
+                            const o = {};
+                            const optText = voteOption.split(':');
+                            o.id = optText[0];
+                            o.value = optText[1];
+                            o.ideaId = optText[2] || null;
+                            let voteResult = 0;
+                            if (voteResults && voteResults.length) {
+                                voteResult = voteResults.find(opt => opt.optionId === optText[0]);
+                                if (voteResult) {
+                                    o.voteCount = parseInt(voteResult.voteCount, 10);
+                                    if (voteResult.selected) {
+                                        o.selected = voteResult.selected;
                                     }
-                                    topic.vote.votersCount = voteResults[0].votersCount;
                                 }
+                                topic.vote.votersCount = voteResults[0].votersCount;
+                            }
 
-                                options.push(o);
-                            });
-                        }
-                        topic.vote.options = {
-                            count: options.length,
-                            rows: options
-                        };
-                    } else {
-                        delete topic.vote;
+                            options.push(o);
+                        });
                     }
+                    topic.vote.options = {
+                        count: options.length,
+                        rows: options
+                    };
                 }
             });
             result.rows = rows;
@@ -1175,10 +1179,11 @@ module.exports = function createTopicReadModelQuery (app) {
                     c.company as "creator.company",
                     t."memberCount" as "members.users.count",
                     COALESCE(mgc.count, 0) as "members.groups.count",
-                    CASE WHEN t.status = 'voting' THEN 1
+                    CASE WHEN t.status = 'ideation' THEN 1
                         WHEN t.status = 'inProgress' THEN 2
-                        WHEN t.status = 'followUp' THEN 3
-                    ELSE 4
+                        WHEN t.status = 'voting' THEN 3
+                        WHEN t.status = 'followUp' THEN 4
+                    ELSE 5
                     END AS "order",
                     tv."voteId",
                     t."commentCount" AS "comments.count",

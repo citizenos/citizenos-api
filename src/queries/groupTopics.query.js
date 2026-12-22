@@ -246,7 +246,8 @@ module.exports = function createGroupTopicsQuery (app) {
                      SELECT
                          tmg."topicId",
                          gm."userId",
-                         CASE WHEN t.status = 'draft' AND MAX(tmg.level) < 'edit' THEN 'none'
+                         CASE WHEN t.status = 'draft' AND MAX(gm.level) = 'admin' THEN 'admin'
+                         WHEN t.status = 'draft' AND MAX(tmg.level) < 'edit' THEN 'none'
                          ELSE MAX(tmg.level)::text END AS level
                      FROM "TopicMemberGroups" tmg
                          LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
@@ -280,10 +281,11 @@ module.exports = function createGroupTopicsQuery (app) {
                         t.hashtag,
                         t."createdAt",
                         t."updatedAt",
-                        CASE WHEN t.status = 'voting' THEN 1
+                        CASE WHEN t.status = 'ideation' THEN 1
                             WHEN t.status = 'inProgress' THEN 2
-                            WHEN t.status = 'followUp' THEN 3
-                        ELSE 4
+                            WHEN t.status = 'voting' THEN 3
+                            WHEN t.status = 'followUp' THEN 4
+                        ELSE 5
                         END AS "order",
                         COALESCE(MAX(a."updatedAt"), t."updatedAt") as "lastActivity",
                         u.id as "creator.id",
