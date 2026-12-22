@@ -8,6 +8,7 @@ const createEmailComposerService = require('./services/emailComposer.service');
 const createActivityFacade = require('./public');
 const registerNotificationsSubscriber = require('./subscribers/notifications.subscriber');
 const registerNewsletterSubscriber = require('./subscribers/newsletter.subscriber');
+const registerUnreadCacheSubscriber = require('./subscribers/unreadCache.subscriber');
 
 /**
  * Instantiate the `activity` domain module (activities, transaction helper, notifications, email composer, subscribers).
@@ -27,6 +28,7 @@ module.exports = function createActivityModule (app, { registerSubscribers = tru
     if (registerSubscribers) {
         registerNotificationsSubscriber(app, { notifications: notificationsService });
         registerNewsletterSubscriber(app, { emailComposer: emailComposerService });
+        registerUnreadCacheSubscriber(app);
     }
 
     const facade = createActivityFacade({

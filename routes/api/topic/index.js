@@ -297,6 +297,11 @@ module.exports = function (app) {
                 }
             }
 
+            if (imageUrl && imageUrl.link) {
+                const sep = imageUrl.link.includes('?') ? '&' : '?';
+                imageUrl.link = `${imageUrl.link}${sep}v=${Date.now()}`;
+            }
+
             await topicService.update(topicId, { imageUrl: imageUrl.link }, req.user.userId, { ip: req.ip, path: req.method + ' ' + req.path });
 
             return res.created(imageUrl);

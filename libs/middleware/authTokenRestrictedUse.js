@@ -48,6 +48,32 @@ module.exports = function (req, res, next) {
 
         req.locals.tokenDecoded = cosJwt.verifyTokenRestrictedUse(token, req.method + ' ' + req.path);
 
+        var tokenUserId = req.locals.tokenDecoded && req.locals.tokenDecoded.userId;
+        if (tokenUserId) {
+            var sessionUserId = req.user && (req.user.userId || req.user.id) || null;
+            if (!sessionUserId && req.cookies) {
+                var config = app.get('config');
+                var cookieToken = req.cookies[config.session.name];
+                if (cookieToken) {
+                    try {
+                        var cookieDecoded = jwt.verify(cookieToken, config.session.publicKey, {
+                            algorithms: [config.session.algorithm]
+                        });
+                        sessionUserId = cookieDecoded && (cookieDecoded.userId || cookieDecoded.id) || null;
+                    } catch (cookieErr) {
+                        logger.debug('authTokenRestrictedUse - ignoring invalid session cookie', cookieErr.message);
+                    }
+                }
+            }
+            if (sessionUserId && sessionUserId !== tokenUserId) {
+                logger.warn('authTokenRestrictedUse - Session user mismatch', req.method, req.path, {
+                    sessionUserId: sessionUserId,
+                    tokenUserId: tokenUserId
+                });
+                return res.forbidden('Authenticated user does not match moderation token user');
+            }
+        }
+
         return next();
     } catch (err) {
         if (err instanceof jwt.TokenExpiredError) {

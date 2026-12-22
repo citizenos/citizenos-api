@@ -49,8 +49,12 @@ module.exports = function (app) {
         if (data.actor) {
             values.userName = data.actor.name;
             if (!data.actor.name) {
-                const actor = await User.findOne({ where: { id: data.actor.id } });
-                values.userName = actor?.name;
+                if (data.actor.id) {
+                    const actor = await User.findOne({ where: { id: data.actor.id } });
+                    values.userName = actor?.name;
+                } else {
+                    values.userName = 'Anonymous';
+                }
             }
         }
         Object.values(data).forEach((value) => {
@@ -349,20 +353,61 @@ module.exports = function (app) {
         }
     };
 
+    const ACTIVITY_TYPE_PREFERENCE_ALIASES = {
+        IdeationIdea: ['Idea', 'IdeationIdea'],
+        TopicComment: ['TopicComment', 'DiscussionComment'],
+        TopicDiscussion: ['TopicDiscussion', 'Discussion'],
+        TopicIdeation: ['TopicIdeation', 'Ideation']
+    };
+
+    const getPreferenceKeys = (activityType) => {
+        if (!activityType) return [];
+        return ACTIVITY_TYPE_PREFERENCE_ALIASES[activityType] || [activityType];
+    };
+
+    const isDraftActivity = (activity) => {
+        const data = activity?.data;
+        if (!data || !data.object) return false;
+        const obj = Array.isArray(data.object) ? data.object[0] : data.object;
+        if (!obj || typeof obj !== 'object') return false;
+
+        if (data.type === 'Update' && Array.isArray(data.result)) {
+            const statusPatch = [...data.result].reverse().find((item) => item && item.path === '/status');
+            if (statusPatch && statusPatch.value !== undefined) {
+                return statusPatch.value === 'draft';
+            }
+            return obj.status === 'draft';
+        }
+
+        return obj.status === 'draft';
+    };
+
     const filterUsersBySettings = async (userIds, topicIds, groupIds, activityType) => {
-        userIds = userIds.filter((item) => { return item.length > 0 });
+        userIds = userIds.filter((item) => typeof item === 'string' && item.length > 0);
         try {
             const hasTopics = Array.isArray(topicIds) && topicIds.length > 0;
             const hasGroups = Array.isArray(groupIds) && groupIds.length > 0;
-            if (!userIds.length || (!hasTopics && !hasGroups)) return [];
+            const preferenceKeys = getPreferenceKeys(activityType);
+            if (!userIds.length || (!hasTopics && !hasGroups) || !preferenceKeys.length) return [];
             const conditions = [];
             if (hasTopics) conditions.push(`usn."topicId" IN (:topicIds)`);
             if (hasGroups) conditions.push(`usn."groupId" IN (:groupIds)`);
             const where = `(${conditions.join(' OR ')})`;
+            const preferenceCondition = preferenceKeys
+                .map((key, idx) => `usn.preferences->> :prefKey${idx} = 'true'`)
+                .join(' OR ');
+            const replacements = {
+                userIds,
+                topicIds,
+                groupIds
+            };
+            preferenceKeys.forEach((key, idx) => {
+                replacements[`prefKey${idx}`] = key;
+            });
 
             const users = await db
                 .query(`
-                SELECT
+                SELECT DISTINCT
                     u.id,
                     u.name,
                     u.language,
@@ -372,16 +417,11 @@ module.exports = function (app) {
                     "UserNotificationSettings" usn
                     ON usn."userId" = u.id
                 AND ${where}
-                AND usn.preferences->> :activityType = 'true' AND usn."allowNotifications" = true AND usn."deletedAt" IS NULL
+                AND (${preferenceCondition}) AND usn."allowNotifications" = true AND usn."deletedAt" IS NULL
                 AND u.id IN (:userIds)
             ;`,
                     {
-                        replacements: {
-                            userIds,
-                            topicIds,
-                            groupIds,
-                            activityType
-                        },
+                        replacements,
                         type: db.QueryTypes.SELECT,
                         raw: true,
                         nest: true
@@ -520,6 +560,7 @@ module.exports = function (app) {
     const sendActivityNotifications = async (activity) => {
         try {
             if (!activity || !activity.data) return;
+            if (isDraftActivity(activity)) return;
             await _getIdeationTopicIds(activity);
             await _getDiscussionTopicIds(activity);
             if ((['Accept', 'Join', 'Leave'].indexOf(activity.data.type) > -1 && activity.data.object && activity.data.object['@type'] !== 'Request')) return;

@@ -4,6 +4,7 @@ const config = require('config');
 const createRuntime = require('./createRuntime');
 const { parseEnabledDomains } = require('./domainsConfig');
 const createVoteReminderJob = require('../domains/activity/jobs/voteReminder.job');
+const createIpRetentionJob = require('../domains/activity/jobs/ipRetention.job');
 
 /**
  * Create a background worker runtime handling:
@@ -23,6 +24,8 @@ function createWorker (options = {}) {
     const outboxStaleProcessingMs = options.outboxStaleProcessingMs ?? (Number(process.env.OUTBOX_STALE_PROCESSING_MS) || 300000);
     const voteReminderCron = options.voteReminderCron ?? (process.env.VOTE_REMINDER_CRON || '* * * * *');
     const enableVoteReminder = options.enableVoteReminder ?? (process.env.ENABLE_VOTE_REMINDER !== 'false' && parsedDomains.has('votes'));
+    const ipRetentionCron = options.ipRetentionCron ?? (process.env.IP_RETENTION_CRON || '0 3 * * *');
+    const enableIpRetention = options.enableIpRetention ?? (process.env.ENABLE_IP_RETENTION !== 'false' && parsedDomains.has('activity'));
     const enableOutbox = options.enableOutbox ?? (process.env.ENABLE_OUTBOX_WORKER !== 'false');
 
     const hasRedisConfig = Boolean(process.env.REDIS_URL || process.env.REDIS_TLS_URL || config?.rateLimit?.storageType === 'redis');
@@ -40,6 +43,7 @@ function createWorker (options = {}) {
     const logger = runtime.get('logger');
     const eventBus = runtime.get('eventBus');
     const voteReminderJob = createVoteReminderJob(runtime);
+    const ipRetentionJob = createIpRetentionJob(runtime);
 
     let pollTimer = null;
     let outboxInFlight = null;
@@ -78,6 +82,10 @@ function createWorker (options = {}) {
         return voteReminderJob.runOnce();
     };
 
+    const runIpRetentionOnce = async function (overrides = {}) {
+        return ipRetentionJob.runOnce(overrides);
+    };
+
     const start = function () {
         if (isStarted) {
             return;
@@ -86,6 +94,10 @@ function createWorker (options = {}) {
 
         if (enableVoteReminder) {
             voteReminderJob.start(voteReminderCron);
+        }
+
+        if (enableIpRetention) {
+            ipRetentionJob.start(ipRetentionCron);
         }
 
         if (enableOutbox) {
@@ -104,6 +116,8 @@ function createWorker (options = {}) {
                 subscribedEvents: eventBus.getSubscribedEventTypes(),
                 enableVoteReminder,
                 voteReminderCron: enableVoteReminder ? voteReminderCron : null,
+                enableIpRetention,
+                ipRetentionCron: enableIpRetention ? ipRetentionCron : null,
                 enableOutbox,
                 outboxPollIntervalMs: enableOutbox ? outboxPollIntervalMs : null
             });
@@ -123,6 +137,7 @@ function createWorker (options = {}) {
         }
 
         await voteReminderJob.stop();
+        await ipRetentionJob.stop();
 
         const redis = runtime.get('redis');
         if (redis && typeof redis.close === 'function') {
@@ -142,8 +157,10 @@ function createWorker (options = {}) {
         enabledDomains,
         eventBus,
         voteReminderJob,
+        ipRetentionJob,
         runOutboxOnce,
         runVoteReminderOnce,
+        runIpRetentionOnce,
         start,
         stop
     };

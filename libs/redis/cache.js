@@ -2,6 +2,8 @@
 
 const WEB_EID_NONCE_PREFIX = "webeid:nonce:";
 const PASSWORD_CHANGED_AT_PREFIX = "user:pwchanged:";
+const ACTIVITY_UNREAD_PREFIX = "activity:unread:";
+const ACTIVITY_UNREAD_VER_PREFIX = "activity:unread:ver:";
 const fallbackNonces = new Map();
 const fallbackPwChanged = new Map();
 
@@ -82,6 +84,55 @@ module.exports = function (client) {
     return entry.value;
   };
 
+  const getActivityUnreadCount = async (cacheKey) => {
+    if (!cacheKey || !isRedisReady(client)) return null;
+    try {
+      return await client.get(ACTIVITY_UNREAD_PREFIX + cacheKey);
+    } catch {
+      return null;
+    }
+  };
+
+  const setActivityUnreadCount = async (cacheKey, count, ttlSeconds = 20) => {
+    if (!cacheKey || !ttlSeconds || ttlSeconds <= 0 || !isRedisReady(client)) return;
+    try {
+      await client.setEx(ACTIVITY_UNREAD_PREFIX + cacheKey, ttlSeconds, String(count));
+    } catch {
+      // fail open
+    }
+  };
+
+  const getActivityUnreadVersions = async (keys) => {
+    if (!Array.isArray(keys) || !keys.length) return [];
+    if (!isRedisReady(client)) return keys.map(() => "0");
+    try {
+      const fullKeys = keys.map((k) => ACTIVITY_UNREAD_VER_PREFIX + k);
+      const values = await client.mGet(fullKeys);
+      return values.map((v) => (v !== null && v !== undefined ? String(v) : "0"));
+    } catch {
+      return keys.map(() => "0");
+    }
+  };
+
+  const bumpActivityUnreadVersions = async (keys, ttlSeconds = 86400) => {
+    if (!Array.isArray(keys) || !keys.length || !isRedisReady(client)) return;
+    const uniqueKeys = Array.from(new Set(keys.filter((k) => typeof k === "string" && k.length > 0)));
+    if (!uniqueKeys.length) return;
+    try {
+      await Promise.allSettled(
+        uniqueKeys.map(async (k) => {
+          const fullKey = ACTIVITY_UNREAD_VER_PREFIX + k;
+          await client.incr(fullKey);
+          if (ttlSeconds && ttlSeconds > 0) {
+            await client.expire(fullKey, ttlSeconds);
+          }
+        })
+      );
+    } catch {
+      // fail open
+    }
+  };
+
   return {
     setResetPasswordToken,
     getResetPasswordToken,
@@ -90,5 +141,9 @@ module.exports = function (client) {
     consumeWebEidNonce,
     setPasswordChangedAt,
     getPasswordChangedAt,
+    getActivityUnreadCount,
+    setActivityUnreadCount,
+    getActivityUnreadVersions,
+    bumpActivityUnreadVersions,
   };
 };

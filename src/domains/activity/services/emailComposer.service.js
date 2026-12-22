@@ -391,6 +391,7 @@ module.exports = function (app) {
                      LEFT JOIN "Users" u ON (gm."userId" = u.id)
                      WHERE gm."groupId"::text IN (:toGroupIds)
                      AND gm."userId" != :fromUserId
+                     AND gm."deletedAt" IS NULL
                 ;`,
                 {
                     replacements: {
@@ -419,7 +420,6 @@ module.exports = function (app) {
             .all([toUsersPromise, fromUserPromise, topicPromise])
         const fromUser = fromUserRes.toJSON();
         const topic = topicRes.toJSON();
-        console.log()
         if (toUsers && toUsers.length) {
             const promisesToResolve = [];
             const memberCount = await TopicMemberUser.count({
@@ -1613,112 +1613,6 @@ module.exports = function (app) {
 
         return await handleAllPromises(sendEmailPromises);
     };
-
-    /**
-     * Send e-mail to Parliament to process new initiative
-     *
-     * TODO: This logic is specific to Rahvaalgatus.ee, with next Partner we have to make it more generic - https://trello.com/c/Sj3XRF5V/353-raa-ee-followup-email-to-riigikogu-and-token-access-to-events-api
-     *
-     * @param {object} topic Topic Sequelize instance
-     * @param {object} contact Contact info {name, email, phone}
-     * @param {string} linkDownloadBdocFinal Absolute uri to for BDOC download
-     * @param {Date} linkDownloadBdocFinalExpiryDate Download link expiry date
-     * @param {string} linkAddEvent Absolute uri to a site that enables adding Events.
-     *
-     * @returns {Promise} Parliament email sending result
-     *
-     * @private
-     */
-    const _sendToParliament = async (topic, contact, linkDownloadBdocFinal, linkDownloadBdocFinalExpiryDate, linkAddEvent) => {
-        if (!topic || !contact || !linkDownloadBdocFinal || !linkDownloadBdocFinalExpiryDate || !linkAddEvent) {
-            return Promise.reject(new Error('Missing one or more required parameters'));
-        }
-
-        const template = resolveTemplate('toParliament', 'et'); // Estonian Gov only accepts et
-        const linkToApplication = config.features.sendToParliament.urlPrefix;
-
-        const from = config.features.sendToParliament.from;
-        const to = config.features.sendToParliament.to;
-        const subject = template.translations.TO_PARLIAMENT.SUBJECT.replace('{{topic.title}}', topic.title);
-        const linkViewTopic = linkToApplication + '/initiatives/:topicId'.replace(':topicId', topic.id);
-        //const logoFile = templateRoot + '/images/logo-email_rahvaalgatus.ee.png';
-
-        const promisesToResolve = [];
-        const customStyles = {
-            headerBackgroundColor: '#F1F7FC',
-            logoWidth: 260,
-            logoHeight: 48
-        };
-
-        // Email to Parliament
-        const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
-        linkedData.translations = template.translations;
-
-        const emailToParliamentPromise = emailClient
-            .sendString(
-                template.body,
-                {
-                    from: from,
-                    subject: subject,
-                    to: to,
-                    //Placeholders..
-                    linkViewTopic: linkViewTopic,
-                    linkDownloadBdocFinal: linkDownloadBdocFinal,
-                    linkDownloadBdocFinalExpiryDate: moment(linkDownloadBdocFinalExpiryDate).locale('et').format('LL'),
-                    linkAddEvent: linkAddEvent,
-                    linkToApplication: linkToApplication,
-                    topic: topic,
-                    contact: contact,
-                    provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
-                    styles: customStyles,
-                    linkedData
-                }
-            )
-            .then(() => {
-                logger.info('Sending Parliament e-mail succeeded', topic.id);
-            })
-            .catch((err) => {
-                logger.error('Sending Parliament e-mail failed', topic.id, err);
-
-                return Promise.reject(err);
-            });
-
-        promisesToResolve.push(emailToParliamentPromise);
-
-        // Email to Topic creator
-        const emailToTopicCreatorPromise = emailClient
-            .sendString(
-                template.body,
-                {
-                    from: from,
-                    subject: subject,
-                    to: contact.email,
-                    //Placeholders..
-                    linkViewTopic: linkViewTopic,
-                    linkDownloadBdocFinal: config.features.sendToParliament.sendContainerDownloadLinkToCreator ? linkDownloadBdocFinal : null,
-                    linkDownloadBdocFinalExpiryDate: config.features.sendToParliament.sendContainerDownloadLinkToCreator ? moment(linkDownloadBdocFinalExpiryDate).locale('et').format('LL') : null,
-                    linkAddEvent: null,
-                    linkToApplication: linkToApplication,
-                    topic: topic,
-                    contact: contact,
-                    provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
-                    styles: customStyles,
-                    linkedData
-                }
-            )
-            .then(() => {
-                logger.info('Sending Parliament e-mail to creator succeeded', topic.id);
-            })
-            .catch((err) => {
-                logger.error('Sending Parliament e-mail to creator failed', topic.id, err);
-
-                return Promise.reject(err);
-            });
-
-        promisesToResolve.push(emailToTopicCreatorPromise);
-
-        return handleAllPromises(promisesToResolve);
-    };
     const flattenObj = (obj, parent, res = {}) => {
         for (const key of Object.keys(obj)) {
             const propName = parent ? parent + '.' + key : key;
@@ -1731,7 +1625,7 @@ module.exports = function (app) {
         return res;
     }
     const handleTranslation = (translations, key) => {
-        if (!translations || !key) return false;
+        if (!translations || typeof key !== 'string' || !key) return false;
         let translationsUsed = flattenObj(translations);
         const translation = translationsUsed[key];
         if (translation && translation.indexOf('@:') === 0) {
@@ -1751,10 +1645,12 @@ module.exports = function (app) {
                 where: {
                     id: notification.groupIds[0]
                 }
-            })
+            });
             groupLink = urlLib.getFe('/groups/:groupId', { groupId: notification.groupIds[0] });
             notification.values.groupLink = groupLink;
-            notification.values.groupName = group.name;
+            if (group) {
+                notification.values.groupName = group.name;
+            }
         }
         const linkGeneralNotificationSettings = `${urlLib.getFe('/account')}#notifications`;
         const linkTopicNotificationSettings = `${linkViewTopic}?notificationSettings`;
@@ -1767,7 +1663,7 @@ module.exports = function (app) {
         }
         users.forEach((user) => {
             const template = resolveTemplate('topicNotification', user.language || 'en');
-            const translateValues = notification.values;
+            const translateValues = { ...notification.values };
             let notificationText = '';
             for (const [key, value] of Object.entries(notification.values)) {
                 translateValues[key] = handleTranslation(template.translations, value) || value;
@@ -2114,7 +2010,6 @@ module.exports = function (app) {
         sendCommentReport: _sendCommentReport,
         sendIdeaCommentReport: _sendIdeaCommentReport,
         sendIdeaReport: _sendIdeaReport,
-        sendToParliament: _sendToParliament,
         sendHelpRequest: _sendHelpRequest,
         sendVoteReminder: _sendVoteReminder,
         sendTopicNotification: _sendTopicNotification,

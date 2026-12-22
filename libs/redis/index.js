@@ -50,6 +50,10 @@ module.exports = function (app) {
     consumeWebEidNonce,
     setPasswordChangedAt,
     getPasswordChangedAt,
+    getActivityUnreadCount,
+    setActivityUnreadCount,
+    getActivityUnreadVersions,
+    bumpActivityUnreadVersions,
   } = require("./cache")(client);
 
   const {
@@ -69,5 +73,9 @@ module.exports = function (app) {
     consumeWebEidNonce,
     setPasswordChangedAt,
     getPasswordChangedAt,
+    getActivityUnreadCount,
+    setActivityUnreadCount,
+    getActivityUnreadVersions,
+    bumpActivityUnreadVersions,
   };
 };

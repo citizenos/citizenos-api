@@ -49,7 +49,7 @@ module.exports = function (app) {
         return res.ok(group);
     }));
 
-    app.get('/api/users/:userId/groups/:groupId', hasPermission(groupService.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
+    app.get('/api/users/:userId/groups/:groupId', loginCheck(['partner']), hasPermission(groupService.LEVELS.read, true, null), asyncMiddleware(async function (req, res) {
         const group = await groupService.getById(req.params.groupId, req.user.userId);
         if (!group) return res.notFound();
         return res.ok(group);
@@ -86,17 +86,12 @@ module.exports = function (app) {
      * Get all Groups User belongs to
      */
     app.get('/api/users/:userId/groups', loginCheck(['partner']), asyncMiddleware(async function (req, res) {
-        const limitMax = 100;
-        const limitDefault = 26;
         const userId = req.user.id;
         const creatorId = req.query.creatorId;
 
         if (creatorId && creatorId !== userId) {
             return res.badRequest('No rights!');
         }
-
-        let limit = req.query.limit || limitDefault;
-        if (limit > limitMax) limit = limitDefault;
 
         let include = req.query.include;
         if (include && !Array.isArray(include)) include = [include];
@@ -111,8 +106,8 @@ module.exports = function (app) {
             language: req.query.language,
             orderBy: req.query.orderBy,
             order: req.query.order,
-            offset: req.query.offset || 0,
-            limit
+            offset: req.query.offset,
+            limit: req.query.limit
         });
 
         return res.ok(results);

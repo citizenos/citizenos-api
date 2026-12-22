@@ -59,7 +59,11 @@ function createNoopRedis () {
         setWebEidNonce: async () => {},
         consumeWebEidNonce: async () => false,
         setPasswordChangedAt: async () => {},
-        getPasswordChangedAt: async () => null
+        getPasswordChangedAt: async () => null,
+        getActivityUnreadCount: async () => null,
+        setActivityUnreadCount: async () => {},
+        getActivityUnreadVersions: async (keys) => (Array.isArray(keys) ? keys.map(() => '0') : []),
+        bumpActivityUnreadVersions: async () => {}
     };
 }
 

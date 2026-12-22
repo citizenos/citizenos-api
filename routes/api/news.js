@@ -12,7 +12,7 @@ module.exports = function (app) {
         } catch(err) {
             logger.error(err);
             //We don't want error on the FE if news are not loaded
-            return res.ok([]);
+            return res.ok({ items: [] });
         }
     });
 }

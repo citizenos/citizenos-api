@@ -1,6 +1,7 @@
 'use strict';
 
 const DomainError = require('../../../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
 
 /**
  * Topic user preferences (favourites and notification settings) workflows.
@@ -73,10 +74,8 @@ module.exports = function createTopicPreferencesService (app, { getById, addUser
 
         const limitDefault = 10;
         const limitMax = 100;
-        const parsedOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let parsedLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (parsedLimit > limitMax) parsedLimit = limitMax;
-        if (parsedLimit < 1) parsedLimit = limitDefault;
+        const parsedOffset = parseOffset(offset, 0);
+        const parsedLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let title = search;
         let where = `t."deletedAt" IS NULL

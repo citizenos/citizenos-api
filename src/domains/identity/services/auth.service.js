@@ -1,7 +1,9 @@
 'use strict';
 
+const crypto = require('crypto');
 const createInviteResolverRegistry = require('../inviteResolverRegistry');
 const createPartnerService = require('./partner.service');
+const DomainError = require('../../../shared/utils/DomainError');
 
 /**
  * Identity authentication workflows.
@@ -640,6 +642,145 @@ module.exports = function createAuthService (app, deps = {}) {
     const getIdCardCert = (...args) => getEid().getIdCardCert(...args);
     const getIdCardCertStatus = (...args) => getEid().getIdCardCertStatus(...args);
 
+    const parseFacebookSignedRequest = function (signedRequest, appSecret) {
+        if (typeof signedRequest !== 'string' || !signedRequest.includes('.')) {
+            throw DomainError.badRequest('Invalid signed_request');
+        }
+        const parts = signedRequest.split('.');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) {
+            throw DomainError.badRequest('Invalid signed_request');
+        }
+
+        const [encodedSig, payload] = parts;
+        let sig;
+        let data;
+        try {
+            sig = Buffer.from(encodedSig, 'base64url');
+            data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        } catch {
+            throw DomainError.badRequest('Invalid signed_request');
+        }
+
+        if (
+            !data ||
+            typeof data !== 'object' ||
+            String(data.algorithm || '').toUpperCase() !== 'HMAC-SHA256' ||
+            typeof data.user_id !== 'string' ||
+            !data.user_id.trim().length
+        ) {
+            throw DomainError.badRequest('Invalid signed_request');
+        }
+
+        const expectedSig = crypto.createHmac('sha256', appSecret).update(payload).digest();
+        if (sig.length !== expectedSig.length || !crypto.timingSafeEqual(sig, expectedSig)) {
+            throw DomainError.badRequest('Invalid signed_request');
+        }
+
+        return data;
+    };
+
+    const handleFacebookDataDeletion = async function (signedRequest) {
+        const appSecret = config.passport?.facebook?.clientSecret;
+        if (!appSecret) {
+            throw DomainError.badRequest('Facebook login is not configured');
+        }
+
+        const data = parseFacebookSignedRequest(signedRequest, appSecret);
+        const fbUserId = String(data.user_id).trim();
+        const confirmationCode = crypto
+            .createHmac('sha256', appSecret)
+            .update(`fb-data-deletion:${fbUserId}`)
+            .digest('hex')
+            .slice(0, 24);
+
+        const revokedAt = new Date();
+        let revokedUserId = null;
+
+        await db.transaction(async function (t) {
+            const fbConn = await UserConnection.findOne({
+                where: {
+                    connectionId: UserConnection.CONNECTION_IDS.facebook,
+                    connectionUserId: fbUserId
+                },
+                transaction: t
+            });
+
+            if (!fbConn) {
+                return;
+            }
+
+            const user = await User.findOne({
+                where: { id: fbConn.userId },
+                transaction: t
+            });
+            const otherConnsCount = await UserConnection.count({
+                where: {
+                    userId: fbConn.userId,
+                    connectionId: { [Op.ne]: UserConnection.CONNECTION_IDS.facebook }
+                },
+                transaction: t
+            });
+
+            await UserConnection.destroy({
+                where: {
+                    userId: fbConn.userId,
+                    connectionId: UserConnection.CONNECTION_IDS.facebook
+                },
+                force: true,
+                transaction: t
+            });
+
+            if (user && otherConnsCount === 0 && !user.password) {
+                await User.update(
+                    {
+                        name: 'Anonymous',
+                        email: null,
+                        company: null,
+                        imageUrl: null,
+                        sourceId: null,
+                        passwordChangedAt: revokedAt
+                    },
+                    {
+                        where: { id: user.id },
+                        limit: 1,
+                        transaction: t
+                    }
+                );
+                await User.destroy({
+                    where: { id: user.id },
+                    transaction: t
+                });
+                revokedUserId = user.id;
+            } else if (user && user.imageUrl) {
+                let hostname = '';
+                try {
+                    hostname = new URL(user.imageUrl).hostname;
+                } catch {
+                    hostname = '';
+                }
+                if (/(?:^|\.)(?:facebook\.com|fbcdn\.net|fbsbx\.com)$/i.test(hostname)) {
+                    await User.update(
+                        { imageUrl: null },
+                        {
+                            where: { id: user.id },
+                            limit: 1,
+                            transaction: t
+                        }
+                    );
+                }
+            }
+        });
+
+        if (revokedUserId && redisCache?.setPasswordChangedAt) {
+            await redisCache.setPasswordChangedAt(revokedUserId, revokedAt.getTime());
+        }
+
+        return {
+            url: urlLib.getApi('/api/auth/facebook/data-deletion/:confirmationCode', { confirmationCode }),
+            confirmation_code: confirmationCode
+        };
+    };
+
     const authService = {
         COOKIE_NAME_COS_AUTH_STATE,
         COOKIE_NAME_OPENID_AUTH_STATE,
@@ -670,7 +811,9 @@ module.exports = function createAuthService (app, deps = {}) {
         issueOpenIdTokens,
         getAuthReqStatus,
         getIdCardCert,
-        getIdCardCertStatus
+        getIdCardCertStatus,
+        parseFacebookSignedRequest,
+        handleFacebookDataDeletion
     };
 
     return authService;

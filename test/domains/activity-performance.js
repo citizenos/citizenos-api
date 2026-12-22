@@ -353,4 +353,169 @@ suite('Activity Feed & Unread Count Performance Optimization (Etapp 1)', functio
         // Suppress unused warning cleanly via explicit facade verification
         assert.isFunction(cosActivities.viewActivityFeedActivity);
     });
+
+    test('Etapp 2 Redis unread cache hits on repeat reads, invalidates on view/activity.recorded, and fails open', async function () {
+        const createActivityService = require('../../src/domains/activity/services/activity.service');
+        const registerUnreadCacheSubscriber = require('../../src/domains/activity/subscribers/unreadCache.subscriber');
+        const _ = app.get('lodash');
+        const validator = app.get('validator');
+
+        const countsStore = new Map();
+        const versionsStore = new Map();
+        const listeners = new Map();
+        let dbQueryCalls = 0;
+        let dbCountValue = '3';
+        let forceRedisError = false;
+
+        const mockRedis = {
+            getActivityUnreadCount: async (key) => {
+                if (forceRedisError) throw new Error('redis down');
+                return countsStore.has(key) ? countsStore.get(key) : null;
+            },
+            setActivityUnreadCount: async (key, count) => {
+                if (forceRedisError) throw new Error('redis down');
+                countsStore.set(key, String(count));
+            },
+            getActivityUnreadVersions: async (keys) => {
+                if (forceRedisError) throw new Error('redis down');
+                return keys.map((k) => String(versionsStore.get(k) || '0'));
+            },
+            bumpActivityUnreadVersions: async (keys) => {
+                if (forceRedisError) throw new Error('redis down');
+                for (const k of new Set(keys)) {
+                    versionsStore.set(k, String(Number(versionsStore.get(k) || '0') + 1));
+                }
+            }
+        };
+
+        const mockDb = {
+            QueryTypes: { SELECT: 'SELECT' },
+            query: async (sql) => {
+                dbQueryCalls += 1;
+                if (sql.includes('user_topic_ids')) {
+                    return [{ lastViewId: '00000000-0000-0000-0000-000000000000', lastViewedAt: '2000-10-10T00:00:00.000Z', topicIds: ['t-1'], groupIds: ['g-1'] }];
+                }
+                if (sql.includes('FROM "Activities" va')) {
+                    return [];
+                }
+                return [{ count: dbCountValue }];
+            },
+            transaction: async (fn) => fn({})
+        };
+
+        const stubAppValues = {
+            env: 'production',
+            lodash: _,
+            validator,
+            redisCache: mockRedis,
+            redis: mockRedis,
+            cosActivities: {
+                viewActivityFeedActivity: async () => {}
+            },
+            eventBus: {
+                subscribe: (eventType, handler) => {
+                    if (!listeners.has(eventType)) listeners.set(eventType, []);
+                    listeners.get(eventType).push(handler);
+                    return () => {};
+                }
+            },
+            models: {
+                sequelize: mockDb,
+                Activity: { build: (v) => v },
+                Group: {},
+                User: {},
+                Topic: {},
+                GroupMemberUser: {},
+                TopicMemberUser: {},
+                TopicMemberGroup: {},
+                VoteUserContainer: {}
+            }
+        };
+
+        const stubApp = { get: (k) => stubAppValues[k] };
+        const unsub = registerUnreadCacheSubscriber(stubApp);
+        const svc = createActivityService(stubApp, { unreadCacheTtlSec: 20 });
+
+        const invokeUnread = async (fn, req) => {
+            let sentPayload = null;
+            const res = {
+                ok: (data) => { sentPayload = data; },
+                badRequest: (msg) => { throw new Error(msg); }
+            };
+            await fn(req, res, (err) => { if (err) throw err; }, null);
+            return sentPayload;
+        };
+
+        try {
+            const userId = '11111111-1111-4111-8111-111111111111';
+            const topicId = '22222222-2222-4222-8222-222222222222';
+            const groupId = '33333333-3333-4333-8333-333333333333';
+
+            // 1. First call populates cache; second identical call hits Redis without touching DB
+            const r1 = await invokeUnread(svc.userUnreadActivitiesCount, { user: { userId }, query: {} });
+            assert.equal(r1.count, '3');
+            const callsAfterFirst = dbQueryCalls;
+            assert.equal(callsAfterFirst, 2); // scope + count
+
+            const r2 = await invokeUnread(svc.userUnreadActivitiesCount, { user: { userId }, query: {} });
+            assert.equal(r2.count, '3');
+            assert.equal(dbQueryCalls, callsAfterFirst, 'Cached user unread read must skip DB');
+
+            // 2. Topic & Group unread caching + invalidation on activity.recorded subscriber
+            const t1 = await invokeUnread(svc.topicUnreadActivitiesCount, { user: { userId }, params: { topicId } });
+            assert.equal(t1.count, '3');
+            const callsAfterTopic = dbQueryCalls;
+            const t2 = await invokeUnread(svc.topicUnreadActivitiesCount, { user: { userId }, params: { topicId } });
+            assert.equal(t2.count, '3');
+            assert.equal(dbQueryCalls, callsAfterTopic);
+
+            const g1 = await invokeUnread(svc.groupUnreadActivitiesCount, { user: { userId }, params: { groupId } });
+            assert.equal(g1.count, '3');
+            const callsAfterGroup = dbQueryCalls;
+
+            dbCountValue = '5';
+            for (const handler of listeners.get('activity.recorded') || []) {
+                await handler({
+                    payload: {
+                        activity: { actorType: 'User', actorId: 'other-user', userIds: [], topicIds: [topicId], groupIds: [groupId] },
+                        topicIds: [topicId]
+                    }
+                });
+            }
+
+            const tAfterEvent = await invokeUnread(svc.topicUnreadActivitiesCount, { user: { userId }, params: { topicId } });
+            assert.equal(tAfterEvent.count, '5');
+            const gAfterEvent = await invokeUnread(svc.groupUnreadActivitiesCount, { user: { userId }, params: { groupId } });
+            assert.equal(gAfterEvent.count, '5');
+            assert.isAbove(dbQueryCalls, callsAfterGroup);
+
+            // 3. Viewing feed (activitiesList offset=0) bumps u:<userId>, clearing user global cache
+            dbCountValue = '0';
+            await svc.activitiesList(
+                { user: { userId }, query: {}, method: 'GET', path: `/api/users/${userId}/activities`, ip: '127.0.0.1' },
+                { ok: () => {}, badRequest: () => {} },
+                (err) => { if (err) throw err; },
+                null
+            );
+            const rAfterView = await invokeUnread(svc.userUnreadActivitiesCount, { user: { userId }, query: {} });
+            assert.equal(rAfterView.count, '0');
+
+            // 4. Redis errors fail open gracefully to live DB query via libs/redis/cache.js
+            const createRedisCache = require('../../libs/redis/cache');
+            const brokenRedisCache = createRedisCache({
+                isOpen: true,
+                get: async () => { throw new Error('ECONNRESET'); },
+                setEx: async () => { throw new Error('ECONNRESET'); },
+                mGet: async () => { throw new Error('ECONNRESET'); },
+                incr: async () => { throw new Error('ECONNRESET'); }
+            });
+            stubAppValues.redisCache = brokenRedisCache;
+            stubAppValues.redis = brokenRedisCache;
+            dbCountValue = '7';
+            const rFallback = await invokeUnread(svc.userUnreadActivitiesCount, { user: { userId }, query: {} });
+            assert.equal(rFallback.count, '7');
+        } finally {
+            unsub();
+        }
+    });
 });

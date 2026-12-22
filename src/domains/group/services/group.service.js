@@ -2,7 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const validator = require('validator');
 const DomainError = require('../../../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
 const createGroupMembersService = require('./groupMembers.service');
 const createGroupInvitesService = require('./groupInvites.service');
 const createGroupRequestsService = require('./groupRequests.service');
@@ -254,6 +256,10 @@ module.exports = function (app) {
             limit = 26
         } = filters;
 
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, 26, 100);
+        const safeOrder = (typeof order === 'string' && order.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+
         let joinText = '';
         let returnFields = '';
         let where = ` WHERE g."deletedAt" IS NULL AND gmu."deletedAt" is NULL AND gmu."userId" = :userId `;
@@ -277,7 +283,7 @@ module.exports = function (app) {
             case 'activity': orderBySql += ' ga."updatedAt" '; break;
             default: orderBySql += ' g."updatedAt" ';
         }
-        orderBySql += (order.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+        orderBySql += safeOrder;
 
         if (include) {
             let union = false;
@@ -380,7 +386,7 @@ module.exports = function (app) {
             ${orderBySql}
             OFFSET :offset LIMIT :limit;`,
             {
-                replacements: { userId, visibility, creatorId, offset, limit, country, language, search: '%' + search + '%' },
+                replacements: { userId, visibility, creatorId, offset: safeOffset, limit: safeLimit, country, language, search: '%' + search + '%' },
                 type: db.QueryTypes.SELECT,
                 raw: true,
                 nest: true
@@ -625,6 +631,11 @@ module.exports = function (app) {
             throw err;
         }
 
+        if (imageUrl && imageUrl.link) {
+            const sep = imageUrl.link.includes('?') ? '&' : '?';
+            imageUrl.link = `${imageUrl.link}${sep}v=${Date.now()}`;
+        }
+
         await Group.update(
             {
                 imageUrl: imageUrl.link
@@ -743,7 +754,7 @@ module.exports = function (app) {
     const listPublic = async function ({ userId, country, language, orderBy = 'updatedAt', order = 'DESC', offset = 0, limit: rawLimit, name, sourcePartnerId, favourite }) {
         const limitMax = 100;
         const limitDefault = 26;
-        const safeOrder = (order && order.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+        const safeOrder = (typeof order === 'string' && order.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
         let orderBySql = ' ORDER BY';
 
         switch (orderBy) {
@@ -770,9 +781,8 @@ module.exports = function (app) {
         }
 
         orderBySql += safeOrder;
-        const safeOffset = offset || 0;
-        let safeLimit = rawLimit || limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(rawLimit, limitDefault, limitMax);
 
         let where = ` g.visibility = 'public'
         AND g.name IS NOT NULL
@@ -782,6 +792,9 @@ module.exports = function (app) {
         }
 
         if (sourcePartnerId) {
+            if (typeof sourcePartnerId !== 'string' || !validator.isUUID(sourcePartnerId)) {
+                throw DomainError.badRequest('Invalid value for property "sourcePartnerId".');
+            }
             where += ' AND g."sourcePartnerId" = :sourcePartnerId ';
         }
         let memberJoin = '';

@@ -59,7 +59,7 @@ suite('Activity domain consolidation & queries/ layout (Phase 3.7)', function ()
         assert.isFunction(mod.facade.parseActivitiesResults);
         assert.deepEqual(
             subscriptions.map((s) => s.eventType),
-            ['activity.recorded', 'activity.newsletterRequested']
+            ['activity.recorded', 'activity.newsletterRequested', 'activity.recorded']
         );
 
         mod.notificationsService.sendActivityNotifications = async (activity) => {
@@ -74,6 +74,27 @@ suite('Activity domain consolidation & queries/ layout (Phase 3.7)', function ()
         };
         await subscriptions[1].handler({ payload: { newsletterName: 'spring_update' } });
         assert.deepEqual(sentNewsletters, ['spring_update']);
+
+        // Unread cache subscriber is registered as subscriptions[2]
+        const bumpedKeys = [];
+        stubServices.redisCache = {
+            bumpActivityUnreadVersions: async (keys) => {
+                bumpedKeys.push(...keys);
+            }
+        };
+        await subscriptions[2].handler({
+            payload: {
+                activity: {
+                    actorType: 'User',
+                    actorId: 'u-actor',
+                    userIds: ['u-target'],
+                    topicIds: ['t-1'],
+                    groupIds: ['g-1']
+                },
+                topicIds: ['t-1']
+            }
+        });
+        assert.deepEqual(bumpedKeys, ['u:u-actor', 'u:u-target', 't:t-1', 'g:g-1']);
     });
 
     test('searchQuery.searchUsers enforces minimum length and escapes LIKE wildcards', async function () {

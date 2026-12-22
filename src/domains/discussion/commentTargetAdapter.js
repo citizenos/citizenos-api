@@ -94,19 +94,22 @@ module.exports = function createDiscussionCommentTargetAdapter (app) {
             offset: safeOffset
         });
 
+        const countFilter = parentRef.discussionId ? ' AND jm."discussionId" = :discussionId' : '';
         const countSql = `
             SELECT c.type, COUNT(c.type)
             FROM "${tableName}" jm
             JOIN "TopicDiscussions" td ON td."discussionId" = jm."discussionId"
             JOIN "Comments" c ON jm."commentId" = c.id
-            WHERE td."topicId" = :topicId
+            WHERE td."topicId" = :topicId${countFilter}
             GROUP BY c.type;
         `;
 
         return {
             selectSql,
             countSql,
-            countReplacements: { topicId: parentRef.topicId }
+            countReplacements: parentRef.discussionId
+                ? { topicId: parentRef.topicId, discussionId: parentRef.discussionId }
+                : { topicId: parentRef.topicId }
         };
     };
 
@@ -116,8 +119,8 @@ module.exports = function createDiscussionCommentTargetAdapter (app) {
             SELECT dc."commentId", COALESCE(cvu.count, 0) as "up.count", COALESCE(cvd.count, 0) as "down.count"
             FROM "${tableName}" dc
             JOIN "TopicDiscussions" td ON td."discussionId" = dc."discussionId"
-            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE value > 0 GROUP BY "commentId") cvu ON dc."commentId" = cvu."commentId"
-            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes"  WHERE value < 0 GROUP BY "commentId") cvd ON dc."commentId" = cvd."commentId"
+            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE "commentId" = :commentId AND value > 0 GROUP BY "commentId") cvu ON dc."commentId" = cvu."commentId"
+            LEFT JOIN ( SELECT "commentId", COUNT(value) as count FROM "CommentVotes" WHERE "commentId" = :commentId AND value < 0 GROUP BY "commentId") cvd ON dc."commentId" = cvd."commentId"
             WHERE td."topicId" = :topicId AND dc."commentId" = :commentId
             GROUP BY dc."commentId", cvu.count, cvd.count
         `;

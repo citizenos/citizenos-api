@@ -1,6 +1,7 @@
 'use strict';
 
 const DomainError = require('../../../shared/utils/DomainError');
+const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
 
 /**
  * Topic membership (users & groups) workflows.
@@ -52,10 +53,8 @@ module.exports = function createTopicMembersService (app, { getById }) {
 
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let sortOrder = order || 'ASC';
         if (sortOrder && ['asc', 'desc'].indexOf(sortOrder.trim().toLowerCase()) === -1) {
@@ -220,10 +219,8 @@ module.exports = function createTopicMembersService (app, { getById }) {
 
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let safeSortOrder = sortOrder || 'ASC';
         if (safeSortOrder && ['asc', 'desc'].indexOf(safeSortOrder.toLowerCase()) === -1) {
@@ -326,10 +323,8 @@ module.exports = function createTopicMembersService (app, { getById }) {
     const listAuthTopicMemberGroups = async function ({ topicId, userId, offset, limit, search, order, sortOrder }) {
         const limitDefault = 10;
         const limitMax = 100;
-        const safeOffset = parseInt(offset, 10) ? parseInt(offset, 10) : 0;
-        let safeLimit = parseInt(limit, 10) ? parseInt(limit, 10) : limitDefault;
-        if (safeLimit > limitMax) safeLimit = limitMax;
-        if (safeLimit < 1) safeLimit = limitDefault;
+        const safeOffset = parseOffset(offset, 0);
+        const safeLimit = parseLimit(limit, limitDefault, limitMax, { overMaxStrategy: 'clamp' });
 
         let safeSortOrder = sortOrder || 'ASC';
         if (safeSortOrder && ['asc', 'desc'].indexOf(safeSortOrder.toLowerCase()) === -1) {
@@ -506,10 +501,12 @@ module.exports = function createTopicMembersService (app, { getById }) {
         }
 
         const groupIdsToInvite = [];
+        let topicStatus = null;
         const activityContextStr = getActivityContextStr(activityContext);
 
         await db.transaction(async function (t) {
             const topic = await getById(topicId, null, { transaction: t });
+            topicStatus = topic?.status || null;
             const existingMembers = await TopicMemberGroup.findAll({
                 where: {
                     topicId: topicId,
@@ -563,7 +560,7 @@ module.exports = function createTopicMembersService (app, { getById }) {
             await Promise.all(memberGroupActivities);
         });
 
-        if (groupIdsToInvite.length) {
+        if (groupIdsToInvite.length && topicStatus !== Topic.STATUSES.draft) {
             try {
                 const emailResult = await emailLib.sendTopicMemberGroupCreate(groupIdsToInvite, userId, topicId);
                 if (emailResult && emailResult.errors) {
@@ -714,11 +711,34 @@ module.exports = function createTopicMembersService (app, { getById }) {
             );
 
         const row = topicMemberUsers && topicMemberUsers[0];
-        const topic = Topic.build(row ? row.Topic : {});
+        if (!row) {
+            const inheritedRows = await db.query(
+                `
+                SELECT gmu."groupId"
+                FROM "TopicMemberGroups" tmg
+                JOIN "GroupMemberUsers" gmu ON gmu."groupId" = tmg."groupId"
+                WHERE tmg."topicId" = :topicId
+                    AND gmu."userId" = :userId
+                    AND tmg."deletedAt" IS NULL
+                    AND gmu."deletedAt" IS NULL
+                LIMIT 1
+                `,
+                {
+                    replacements: { topicId, userId: memberId },
+                    type: db.QueryTypes.SELECT,
+                    raw: true
+                }
+            );
+            if (inheritedRows && inheritedRows.length > 0) {
+                throw DomainError.badRequest('Cannot remove a member inherited via a group.');
+            }
+            throw DomainError.notFound('Topic member not found.');
+        }
+        const topic = Topic.build(row.Topic);
         if (topic.status === Topic.STATUSES.closed && userId !== memberId) {
             throw DomainError.forbidden();
         }
-        const user = User.build(row ? row.User : {});
+        const user = User.build(row.User);
         topic.dataValues.id = topicId;
         user.dataValues.id = memberId;
         const activityContextStr = getActivityContextStr(activityContext);
