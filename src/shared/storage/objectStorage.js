@@ -26,14 +26,22 @@ const _normalizeKey = function (key) {
 };
 
 const _isNotFoundError = function (err) {
-    return Boolean(
-        err && (
-            err.name === 'NotFound' ||
-            err.name === 'NoSuchKey' ||
-            err.Code === 'NoSuchKey' ||
-            err.$metadata?.httpStatusCode === 404
-        )
-    );
+    if (!err) {
+        return false;
+    }
+    if (
+        err.name === 'NotFound' ||
+        err.name === 'NoSuchKey' ||
+        err.Code === 'NoSuchKey' ||
+        err.$metadata?.httpStatusCode === 404
+    ) {
+        return true;
+    }
+    const is403 = err.$metadata?.httpStatusCode === 403 || err.name === 'AccessDenied' || err.Code === 'AccessDenied';
+    if (is403 && typeof err.message === 'string' && err.message.includes('s3:ListBucket')) {
+        return true;
+    }
+    return false;
 };
 
 /**
@@ -109,15 +117,21 @@ module.exports = function createObjectStorage (app, options = {}) {
 
         const putFile = async function (key, localFilePath, { contentType } = {}) {
             const normalizedKey = _normalizeKey(key);
+            const bodyStream = fs.createReadStream(localFilePath);
             const params = {
                 Bucket: bucket,
                 Key: normalizedKey,
-                Body: fs.createReadStream(localFilePath)
+                Body: bodyStream
             };
             if (contentType) {
                 params.ContentType = contentType;
             }
-            await s3Client.send(new PutObjectCommand(params));
+            try {
+                await s3Client.send(new PutObjectCommand(params));
+            } catch (err) {
+                bodyStream.destroy();
+                throw err;
+            }
             return normalizedKey;
         };
 
