@@ -49,6 +49,11 @@ module.exports = function (req, res, next) {
                         domain: config.session.cookie.domain
                     });
                 }
+                const fullPath = (req.originalUrl || `${req.baseUrl || ''}${req.path || ''}`).split('?')[0];
+                if (req.method === 'POST' && fullPath === '/api/auth/logout') {
+                    logger.info('loginCheck - Allowing logout with expired/invalid JWT', req.method, fullPath, err.message);
+                    return next();
+                }
                 if (err.name === 'TokenExpiredError') {
                     logger.info('loginCheck - JWT token has expired', req.method, req.path, err);
 

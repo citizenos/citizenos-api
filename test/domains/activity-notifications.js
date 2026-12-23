@@ -370,4 +370,73 @@ suite('Activity notifications for arguments (#494) and ideas (#495)', function (
             emailClient.sendString = origSendString;
         }
     });
+
+    test('#27 single-field Topic status update appends _STATUS and #152 multi-field appends _USERACTIVITYGROUP once', async function () {
+        const notificationsService = app.get('notifications');
+
+        const statusActivity = {
+            topicIds: ['t-1'],
+            data: {
+                actor: { type: 'User', id: 'u-1', name: 'Alice' },
+                type: 'Update',
+                object: { '@type': 'Topic', id: 't-1', title: 'My Topic', status: 'followUp' },
+                origin: { '@type': 'Topic', id: 't-1', title: 'My Topic', status: 'inProgress' },
+                target: { '@type': 'Topic', id: 't-1', title: 'My Topic' },
+                result: [{ op: 'replace', path: '/status', value: 'followUp' }],
+                resultObject: { '@type': 'Topic', id: 't-1', title: 'My Topic', status: 'followUp' }
+            }
+        };
+        notificationsService.buildActivityString(statusActivity);
+        await notificationsService.getActivityValues(statusActivity);
+        assert.equal(statusActivity.string, 'NOTIFICATIONS.NOTIFICATION_USER_UPDATE_TOPIC_STATUS');
+
+        const multiActivity = {
+            topicIds: ['t-1'],
+            data: {
+                actor: { type: 'User', id: 'u-1', name: 'Alice' },
+                type: 'Update',
+                object: { '@type': 'Topic', id: 't-1', title: 'New' },
+                origin: { '@type': 'Topic', id: 't-1', title: 'Old', intro: 'A', hashtag: 'h1' },
+                target: { '@type': 'Topic', id: 't-1', title: 'Old' },
+                result: [
+                    { op: 'replace', path: '/title', value: 'New' },
+                    { op: 'replace', path: '/intro', value: 'B' },
+                    { op: 'replace', path: '/hashtag', value: 'h2' }
+                ],
+                resultObject: { '@type': 'Topic', id: 't-1', title: 'New', intro: 'B', hashtag: 'h2' }
+            }
+        };
+        notificationsService.buildActivityString(multiActivity);
+        await notificationsService.getActivityValues(multiActivity);
+        assert.equal(multiActivity.string, 'NOTIFICATIONS.NOTIFICATION_USER_UPDATE_TOPIC_USERACTIVITYGROUP');
+        assert.equal(multiActivity.values.groupCount, 3);
+    });
+
+    test('#206 getActivityValues resolves nested Request object topicTitle when topicIds is empty', async function () {
+        const notificationsService = app.get('notifications');
+        const activity = {
+            topicIds: [],
+            groupIds: ['g-1'],
+            data: {
+                actor: { type: 'User', id: 'u-1', name: 'Alice' },
+                type: 'Accept',
+                object: {
+                    '@type': 'Request',
+                    id: 'r-1',
+                    object: { '@type': 'Topic', id: 't-nested', title: 'Nested Request Topic' }
+                },
+                target: { '@type': 'Group', id: 'g-1', name: 'My Group' }
+            }
+        };
+        await notificationsService.getActivityValues(activity);
+        assert.equal(activity.values.topicTitle, 'Nested Request Topic');
+    });
+
+    test('resolveTemplate merges en.json fallback keys for non-en locales', function () {
+        const mail = app.get('mail');
+        const resolved = mail.resolveTemplate('topicNotification', 'fr');
+        assert.isOk(resolved.translations.NOTIFICATIONS.NOTIFICATION_USER_UPDATE_TOPIC_STATUS);
+        assert.isOk(resolved.translations.INVITE_TOPIC.UNTITLED_TOPIC);
+        assert.isOk(resolved.translations.REPORT_IDEA_MODERATE_CREATOR.SUBJECT);
+    });
 });

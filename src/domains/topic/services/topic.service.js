@@ -454,13 +454,15 @@ module.exports = function createTopicService (app, deps = {}) {
         };
 
         const syncTopicAuthors = async (topicId) => {
-            let authorIds = [];
+            let authorIds = null;
             try {
                 authorIds = await cosEtherpad.getTopicPadAuthors(topicId);
-                if (!authorIds) authorIds = [];
             } catch (err) {
-                authorIds = [];
                 logger.error('Failed to sync authors from etherpad', err);
+                return;
+            }
+            if (!Array.isArray(authorIds)) {
+                return;
             }
 
             const topicData = await Topic.findOne({
@@ -469,18 +471,20 @@ module.exports = function createTopicService (app, deps = {}) {
                 },
                 attributes: ['authorIds'],
                 include: [{ model: User, as: 'creator' }]
-            })
+            });
             if (!authorIds.length && topicData?.creator) {
-                authorIds.push(topicData.creator.id);
+                authorIds = [topicData.creator.id];
             }
             const compareArrays = (a, b) => a.length === b.length && a.every((element, index) => element === b[index]);
-            if (topicData && !compareArrays(authorIds.sort(), topicData.authorIds.sort())) {
+            const existingAuthorIds = Array.isArray(topicData?.authorIds) ? topicData.authorIds : [];
+            if (topicData && !compareArrays(authorIds.slice().sort(), existingAuthorIds.slice().sort())) {
                 await Topic.update({
                     authorIds
                 }, {
                     where: {
                         id: topicId
-                    }
+                    },
+                    silent: true
                 });
             }
         };
@@ -520,7 +524,7 @@ module.exports = function createTopicService (app, deps = {}) {
                     SELECT
                         g.id,
                         CASE
-                            WHEN gmu.level IS NOT NULL THEN g.name
+                            WHEN gmu.level IS NOT NULL OR g.visibility = 'public' THEN g.name
                             ELSE NULL
                         END as "name",
                         tmg.level,
@@ -1021,7 +1025,7 @@ module.exports = function createTopicService (app, deps = {}) {
                 transaction
             );
 
-            await topic.save({ returning: true, transaction });
+            await topic.save({ fields: ['status'], returning: true, transaction });
             return topic;
         };
 

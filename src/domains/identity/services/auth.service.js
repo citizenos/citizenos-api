@@ -204,9 +204,15 @@ module.exports = function createAuthService (app, deps = {}) {
                 const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
                 const tokenIdToRevoke = req.user?.tokenId || tokenData?.tokenId;
                 if (tokenIdToRevoke) {
-                    await TokenRevocation.create({
-                        tokenId: tokenIdToRevoke,
-                        expiresAt: new Date(tokenData.exp * 1000)
+                    const expiresAt = Number.isFinite(tokenData?.exp)
+                        ? new Date(tokenData.exp * 1000)
+                        : new Date(Date.now() + config.session.cookie.maxAge);
+                    await TokenRevocation.findOrCreate({
+                        where: { tokenId: tokenIdToRevoke },
+                        defaults: {
+                            tokenId: tokenIdToRevoke,
+                            expiresAt
+                        }
                     });
                 }
             } catch (err) {
@@ -348,6 +354,9 @@ module.exports = function createAuthService (app, deps = {}) {
     };
 
     const getUserByPersonalId = async function (personalInfo, connectionId, req, transaction) {
+        if (!personalInfo?.pid) {
+            throw DomainError.badRequest('Invalid personal identification data');
+        }
         let t;
         let toCommit = false;
         let personId = personalInfo.pid;
@@ -378,7 +387,7 @@ module.exports = function createAuthService (app, deps = {}) {
                     }
                 },
                 order: [['createdAt', 'ASC']],
-                include: [User],
+                include: [{ model: User, required: true }],
                 transaction: t
             });
 

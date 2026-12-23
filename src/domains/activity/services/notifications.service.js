@@ -71,14 +71,25 @@ module.exports = function (app) {
     const getActivityTopicTitle = async function (data, topicIds) {
         const target = data.target;
         const origin = data.origin;
-        if (['Topic', 'VoteFinalContainer'].indexOf(data['@type']) > -1) {
+        if (['Topic', 'VoteFinalContainer'].indexOf(data['@type']) > -1 && data.title) {
             return data.title;
         }
-        if (data.object && data.object['@type'] === 'Topic') {
+        if (data.object && data.object['@type'] === 'Topic' && data.object.title) {
             return data.object.title;
         }
-        const title = data?.topicTitle || target?.title || target?.topicTitle || origin?.title || origin?.topicTitle;
+        if (data.resultObject && data.resultObject['@type'] === 'Topic' && data.resultObject.title) {
+            return data.resultObject.title;
+        }
+        if (data.object && data.object.object && data.object.object['@type'] === 'Topic' && data.object.object.title) {
+            return data.object.object.title;
+        }
+        const primaryObject = Array.isArray(data.object) ? data.object[0] : data.object;
+        const title = data?.topicTitle || primaryObject?.topicTitle || target?.title || target?.topicTitle || origin?.title || origin?.topicTitle;
         if (title) return title;
+
+        if (!Array.isArray(topicIds) || !topicIds.length) {
+            return null;
+        }
 
         const topic = await Topic.findOne({
             where: {
@@ -157,7 +168,9 @@ module.exports = function (app) {
     };
 
     const getUpdatedTranslations = function (activity) {
+        activity.values.groupItems = activity.values.groupItems || {};
         activity.data.result.forEach((item) => {
+            if (!item || !item.path) return;
             const fieldName = item.path.split('/')[1];
             let previousValue = activity.data.origin[fieldName];
             let newValue = activity.data.resultObject[fieldName];
@@ -211,24 +224,26 @@ module.exports = function (app) {
                     newValueKey = `NOTIFICATION_COMMENT_FIELD_${fieldName.toUpperCase()}_${String(newValue).toUpperCase()}`
                 }
             }
-            activity.values.groupItems = activity.values.groupItems || {};
             activity.values.previousValue = previousValueKey || previousValue;
             if (fieldNameKey) {
                 activity.values.groupItems[fieldNameKey] = {
-                    previousValue: previousValueKey || previousValue
+                    previousValue: previousValueKey || previousValue,
+                    newValue: newValueKey || newValue
                 };
-                activity.values.groupItems[fieldNameKey].newValue = newValueKey || newValue;
             }
             activity.values.newValue = newValueKey || newValue;
-
-            if (Object.keys(activity.values.groupItems).length > 1) {
-                activity.string += '_USERACTIVITYGROUP';
-            } else {
-                activity.values.fieldName = fieldNameKey;
-            }
         });
 
-        activity.values.groupCount = Object.keys(activity.values.groupItems).length;
+        const groupKeys = Object.keys(activity.values.groupItems);
+        activity.values.groupCount = groupKeys.length;
+        if (groupKeys.length > 1) {
+            activity.string += '_USERACTIVITYGROUP';
+        } else if (groupKeys.length === 1) {
+            activity.values.fieldName = groupKeys[0];
+            if (activity.data.origin?.['@type'] === 'Topic' && groupKeys[0] === 'NOTIFICATIONS.NOTIFICATION_TOPIC_FIELD_STATUS') {
+                activity.string += '_STATUS';
+            }
+        }
     };
 
     const getActivityValues = async function (activity) {
@@ -299,13 +314,18 @@ module.exports = function (app) {
             } else {
                 stringparts.push(activity.data.origin['@type']);
             }
-            if (activity.data.object && activity.data.object['@type'] && activity.data.result && activity.data.result[0].path.indexOf('level') > -1 && activity.data.result[0].value === 'none') {
+            if (activity.data.object && activity.data.object['@type'] && activity.data.result?.length && activity.data.result[0]?.path?.indexOf('level') > -1 && activity.data.result[0]?.value === 'none') {
                 stringparts.push('none');
             }
         }
 
-        if (keys.indexOf('target') > -1) {
-            stringparts.push(activity.data.target['@type']);
+        if (keys.indexOf('target') > -1 && activity.data.target) {
+            const primaryObjectType = Array.isArray(activity.data.object)
+                ? activity.data.object[0]?.['@type']
+                : activity.data.object?.['@type'];
+            if (!(activity.data.type === 'Update' && activity.data.target['@type'] === primaryObjectType)) {
+                stringparts.push(activity.data.target['@type']);
+            }
         }
 
         if (keys.indexOf('inReplyTo') > -1) {
@@ -355,9 +375,14 @@ module.exports = function (app) {
 
     const ACTIVITY_TYPE_PREFERENCE_ALIASES = {
         IdeationIdea: ['Idea', 'IdeationIdea'],
+        IdeationFolder: ['TopicIdeation', 'Ideation', 'IdeationFolder', 'Folder'],
+        Folder: ['TopicIdeation', 'Ideation', 'Folder'],
+        FolderIdea: ['TopicIdeation', 'Ideation', 'Idea', 'FolderIdea'],
         TopicComment: ['TopicComment', 'DiscussionComment'],
         TopicDiscussion: ['TopicDiscussion', 'Discussion'],
-        TopicIdeation: ['TopicIdeation', 'Ideation']
+        TopicIdeation: ['TopicIdeation', 'Ideation'],
+        TopicVote: ['TopicVoteList', 'TopicVote'],
+        VoteDelegation: ['TopicVoteList', 'VoteDelegation']
     };
 
     const getPreferenceKeys = (activityType) => {
@@ -436,7 +461,10 @@ module.exports = function (app) {
 
     const getActivityType = (activity) => {
         let target = activity.data.target?.['@type'] || '';
-        const object = activity.data.object['@type'] || (activity.data.object[0] && activity.data.object[0]['@type']) || (activity.data.object.object && activity.data.object.object['@type']);
+        if (!target && activity.data.type === 'Delete') {
+            target = activity.data.origin?.['@type'] || '';
+        }
+        const object = activity.data.object?.['@type'] || (activity.data.object?.[0] && activity.data.object[0]['@type']) || (activity.data.object?.object && activity.data.object.object['@type']) || '';
 
         if (object.indexOf(target) > -1) {
             return object;
@@ -472,14 +500,14 @@ module.exports = function (app) {
                 include: [
                     {
                         model: User,
-                        attributes: ['id', 'name', 'email', 'imageUrl'],
+                        attributes: ['id', 'name', 'email', 'imageUrl', 'language'],
                         as: 'creator',
                         required: true
                     }
                 ]
             });
-            if (request) {
-                users.push(request.creator);
+            if (request?.creator && !users.some((u) => u.id === request.creator.id)) {
+                users.push(request.creator.toJSON ? request.creator.toJSON() : request.creator);
             }
         }
 
@@ -491,29 +519,39 @@ module.exports = function (app) {
     }
 
     const getRelatedItemIds = (activity) => {
-        if (activity.topicIds?.length || activity.groupIds?.length) return;
+        const needsTopicIds = !activity.topicIds?.length;
+        const needsGroupIds = !activity.groupIds?.length;
+        if (!needsTopicIds && !needsGroupIds) return;
         if (!activity.topicIds) activity.topicIds = [];
         if (!activity.groupIds) activity.groupIds = [];
         Object.values(activity.data).forEach((value) => {
             if (!value || typeof value !== 'object') return;
-            if (value.topicId) activity.topicIds.push(value.topicId);
-            if (value.groupId) activity.groupIds.push(value.groupId);
-            if (value['@type'] === 'Topic' && value.id) activity.topicIds.push(value.id);
-            if (value['@type'] === 'Group' && value.id) activity.groupIds.push(value.id);
+            if (needsTopicIds) {
+                if (value.topicId && !activity.topicIds.includes(value.topicId)) activity.topicIds.push(value.topicId);
+                if (value['@type'] === 'Topic' && value.id && !activity.topicIds.includes(value.id)) activity.topicIds.push(value.id);
+                if (value.object?.['@type'] === 'Topic' && value.object.id && !activity.topicIds.includes(value.object.id)) activity.topicIds.push(value.object.id);
+            }
+            if (needsGroupIds) {
+                if (value.groupId && !activity.groupIds.includes(value.groupId)) activity.groupIds.push(value.groupId);
+                if (value['@type'] === 'Group' && value.id && !activity.groupIds.includes(value.id)) activity.groupIds.push(value.id);
+                if (value.object?.['@type'] === 'Group' && value.object.id && !activity.groupIds.includes(value.object.id)) activity.groupIds.push(value.object.id);
+            }
         });
     };
 
     const _getIdeationTopicIds = async (activity) => {
-        const ideationTypes = ['Idea', 'Ideation', 'IdeaVote', 'TopicIdeation', 'IdeaComment'];
-        if (!activity.topicIds?.length && (ideationTypes.indexOf(activity.data.object?.['@type']) > -1 || ideationTypes.indexOf(activity.data.target?.['@type']) > -1)) {
+        const ideationTypes = ['Idea', 'Ideation', 'IdeaVote', 'TopicIdeation', 'IdeaComment', 'Folder', 'FolderIdea'];
+        if (!activity.topicIds?.length && (ideationTypes.indexOf(activity.data.object?.['@type']) > -1 || ideationTypes.indexOf(activity.data.target?.['@type']) > -1 || ideationTypes.indexOf(activity.data.origin?.['@type']) > -1)) {
             activity.topicIds = activity.topicIds || [];
             let ideationId = null;
-            if (activity.data.object?.ideationId || activity.data.target?.ideationId) {
-                ideationId = activity.data.object?.ideationId || activity.data.target?.ideationId;
+            if (activity.data.object?.ideationId || activity.data.target?.ideationId || activity.data.origin?.ideationId) {
+                ideationId = activity.data.object?.ideationId || activity.data.target?.ideationId || activity.data.origin?.ideationId;
             } else if (activity.data.object?.['@type'] === 'Ideation') {
                 ideationId = activity.data.object.id;
             } else if (activity.data.target?.['@type'] === 'Ideation') {
                 ideationId = activity.data.target.id;
+            } else if (activity.data.origin?.['@type'] === 'Ideation') {
+                ideationId = activity.data.origin.id;
             }
 
             if (ideationId) {

@@ -165,6 +165,11 @@
             "C":"EE"
           },
           {
+            "C": "EE",
+            "O": "SK ID Solutions AS",
+            "CN": "tsp.demo.sk.ee"
+          },
+          {
             "CN": "ESTEID2025",
             "OID": "NTREE-17066049",
             "O": "Zetes Estonia OÜ",

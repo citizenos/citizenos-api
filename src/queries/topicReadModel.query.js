@@ -3,6 +3,7 @@
 const validator = require('validator');
 const DomainError = require('../shared/utils/DomainError');
 const { parseLimit, parseOffset } = require('../shared/utils/pagination');
+const { buildMultiWordIlike } = require('../shared/utils/search');
 
 /**
  * Query model for Topic read views (`readPublicTopic`, `readAuthTopic`) and topic listings
@@ -41,7 +42,11 @@ module.exports = function createTopicReadModelQuery (app) {
 
     const readPublicTopic = async (topicId, include) => {
         const votesFacade = getVotesFacade();
-        await getTopicFacade().syncTopicAuthors(topicId); // TODO: On every public topic read we sync authors with EP, can we do better?
+        try {
+            await getTopicFacade().syncTopicAuthors(topicId); // TODO: On every public topic read we sync authors with EP, can we do better?
+        } catch (err) {
+            logger.error('Failed to sync topic authors on public read', topicId, err);
+        }
 
         if (include && !Array.isArray(include)) {
             include = [include];
@@ -299,7 +304,11 @@ module.exports = function createTopicReadModelQuery (app) {
 
     const readAuthTopic = async (topicId, include, user, partner) => {
         const votesFacade = getVotesFacade();
-        await getTopicFacade().syncTopicAuthors(topicId);
+        try {
+            await getTopicFacade().syncTopicAuthors(topicId);
+        } catch (err) {
+            logger.error('Failed to sync topic authors on auth read', topicId, err);
+        }
 
         let join = '';
         let returncolumns = '';
@@ -713,7 +722,8 @@ module.exports = function createTopicReadModelQuery (app) {
 
         let where = ` t."deletedAt" IS NULL
                     AND t.title IS NOT NULL
-                    AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none' `;
+                    AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'
+                    AND (t.status <> 'draft' OR tmup.level IS NOT NULL OR COALESCE(tmgp.level, 'none')::"enum_TopicMemberUsers_level" >= 'edit') `;
 
         let categories = queryParams.categories;
         if (categories && !Array.isArray(categories)) {
@@ -776,10 +786,10 @@ module.exports = function createTopicReadModelQuery (app) {
             }
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawTitle = queryParams.title || queryParams.search;
+        const userTitleMatch = buildMultiWordIlike('t.title', rawTitle, 'userTitleTok');
+        if (userTitleMatch.clause) {
+            where += ` AND ${userTitleMatch.clause} `;
         }
 
         const orderBy = queryParams.orderBy;
@@ -965,7 +975,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         visibility: visibility,
                         statuses: statuses,
                         creatorId: creatorId,
-                        title: title,
+                        ...userTitleMatch.replacements,
                         language: language,
                         country: country,
                         offset: offset,
@@ -1043,6 +1053,19 @@ module.exports = function createTopicReadModelQuery (app) {
 
         const offset = parseOffset(queryParams.offset, 0);
         const limit = parseLimit(queryParams.limit, limitDefault, limitMax);
+        const orderBy = queryParams.orderBy;
+        const order = (queryParams.order?.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+        let orderSql = ` ORDER BY `;
+        switch (orderBy) {
+            case 'membersCount':
+                orderSql += ` t."memberCount" ${order} `;
+                break;
+            case 'created':
+                orderSql += ` t."createdAt" ${order} `;
+                break;
+            default:
+                orderSql += ` "lastActivity" ${order} `;
+        }
 
         let statuses = queryParams.statuses;
         if (statuses && !Array.isArray(statuses)) {
@@ -1147,10 +1170,10 @@ module.exports = function createTopicReadModelQuery (app) {
             where += ' AND t."sourcePartnerId" IN (:partnerId)';
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawPublicTitle = queryParams.title || queryParams.search;
+        const publicTitleMatch = buildMultiWordIlike('t.title', rawPublicTitle, 'pubTitleTok');
+        if (publicTitleMatch.clause) {
+            where += ` AND ${publicTitleMatch.clause} `;
         }
 
         // Raw SQL: paginated public topics without exposing private join tokens, with latest vote/ideation and window countTotal
@@ -1258,7 +1281,7 @@ module.exports = function createTopicReadModelQuery (app) {
                 WHERE ${where}
                 GROUP BY t.id, tr.id, tr."moderatedReasonType", tr."moderatedReasonText", ti."ideationId", ti."ideaCount", c.id, mgc.count, tv."voteId"
                 ${groupBy}
-                ORDER BY "lastActivity" DESC
+                ${orderSql}
                 LIMIT :limit OFFSET :offset
             ;`;
         let topics;
@@ -1271,7 +1294,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         categories: categories,
                         statuses: statuses,
                         limit: limit,
-                        title: title,
+                        ...publicTitleMatch.replacements,
                         offset: offset,
                         country: country,
                         language: language

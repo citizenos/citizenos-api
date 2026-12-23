@@ -97,13 +97,18 @@ module.exports = function createDiscussionService (app) {
             transaction: t
         });
 
+        if (!topic) {
+            throw DomainError.notFound('Topic not found');
+        }
+
         if (topic.Discussions.length) {
             const err = new Error('Topic already has a discussion');
             err.statusCode = 403;
             throw err;
         }
 
-        const discussion = Discussion.build({ question, deadline, creatorId, topicId });
+        const discussion = Discussion.build({ question, deadline, creatorId });
+        discussion.topicId = topicId;
         await discussion.save({ transaction: t });
 
         await TopicDiscussion.create({ topicId, discussionId: discussion.id }, { transaction: t });
