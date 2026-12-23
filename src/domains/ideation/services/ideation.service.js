@@ -1423,7 +1423,8 @@ module.exports = function (app) {
                     i."id" as "idea.id",
                     i."updatedAt" as "idea.updatedAt",
                     r."id" as "report.id",
-                    r."createdAt" as "report.createdAt"
+                    r."createdAt" as "report.createdAt",
+                    r."creatorId" as "report.creatorId"
                 FROM "IdeaReports" ir
                 LEFT JOIN "Reports" r ON (r.id = ir."reportId")
                 LEFT JOIN "Ideas" i ON (i.id = ir."ideaId")
@@ -1502,12 +1503,21 @@ module.exports = function (app) {
                 t
             );
 
-            return { notifyAuthor: Boolean(ideaInstance.authorId), ideaId, report: data };
+            return {
+                notifyModeration: Boolean(ideaInstance.authorId || report.creatorId),
+                ideaId,
+                report: {
+                    ...data,
+                    id: report.id,
+                    createdAt: report.createdAt,
+                    creatorId: report.creatorId
+                }
+            };
         };
 
         const result = transaction ? await work(transaction) : await activityLogService.withTransaction(work);
 
-        if (result?.notifyAuthor && !transaction) {
+        if (result?.notifyModeration && !transaction) {
             const emailLib = app.get('email');
             if (emailLib && typeof emailLib.sendIdeaReportModerate === 'function') {
                 try {

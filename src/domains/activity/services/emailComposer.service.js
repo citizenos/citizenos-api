@@ -1240,45 +1240,221 @@ module.exports = function (app) {
                 }
             );
 
-        if (!ideaInfo || !ideaInfo.idea?.author?.email) {
-            logger.info('Idea moderated, skipping creator e-mail as idea author has no email', ideaId);
+        if (!ideaInfo) {
             return { done: [], errors: [] };
         }
 
-        const template = resolveTemplate('reportIdeaModerateCreator', ideaInfo.idea.author.language || 'en');
         const linkViewTopic = urlLib.getFe('/topics/:topicId/ideation/:ideationId/ideas/:ideaId', {
             topicId: ideaInfo.topic.id,
             ideationId: ideaInfo.ideation.id,
             ideaId: ideaInfo.idea.id
         });
         const reasonTypeKey = report?.type ? String(report.type).toUpperCase() : '';
-        const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+        const promisesToResolve = [];
 
-        const emailOptions = Object.assign(
-            _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
-            {
-                subject: handleTranslation(template.translations, 'REPORT_IDEA_MODERATE_CREATOR.SUBJECT'),
-                to: ideaInfo.idea.author.email,
-                idea: ideaInfo.idea,
-                topic: ideaInfo.topic,
-                toUser: ideaInfo.idea.author,
-                report: {
-                    moderatedReasonType,
-                    moderatedReasonText: report?.text || ''
-                },
-                linkViewTopic,
-                linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
-            }
-        );
-        emailOptions.images.push(
-            {
-                name: 'icon_ideation.png',
-                file: path.join(templateRoot, 'images/Ideation.png')
-            }
-        );
-        emailOptions.linkedData.translations = template.translations;
+        if (ideaInfo.idea?.author?.email) {
+            const template = resolveTemplate('reportIdeaModerateCreator', ideaInfo.idea.author.language || 'en');
+            const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
 
-        return handleAllPromises([emailClient.sendString(template.body, emailOptions)]);
+            const emailOptions = Object.assign(
+                _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                {
+                    subject: handleTranslation(template.translations, 'REPORT_IDEA_MODERATE_CREATOR.SUBJECT'),
+                    to: ideaInfo.idea.author.email,
+                    idea: ideaInfo.idea,
+                    topic: ideaInfo.topic,
+                    toUser: ideaInfo.idea.author,
+                    report: {
+                        moderatedReasonType,
+                        moderatedReasonText: report?.text || ''
+                    },
+                    linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                }
+            );
+            emailOptions.images.push(
+                {
+                    name: 'icon_ideation.png',
+                    file: path.join(templateRoot, 'images/Ideation.png')
+                }
+            );
+            emailOptions.linkedData.translations = template.translations;
+            promisesToResolve.push(emailClient.sendString(template.body, emailOptions));
+        } else {
+            logger.info('Idea moderated, skipping creator e-mail as idea author has no email', ideaId);
+        }
+
+        const reporterId = report?.creatorId;
+        if (reporterId && reporterId !== ideaInfo.idea?.author?.id) {
+            const reporter = await User.findOne({
+                where: { id: reporterId },
+                attributes: ['id', 'name', 'email', 'language'],
+                raw: true
+            });
+            if (reporter?.email) {
+                const template = resolveTemplate('reportIdeaModerateReporter', reporter.language || 'en');
+                const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+                const reporterEmailOptions = Object.assign(
+                    _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                    {
+                        subject: handleTranslation(template.translations, 'REPORT_IDEA_MODERATE_REPORTER.SUBJECT'),
+                        to: reporter.email,
+                        idea: ideaInfo.idea,
+                        topic: ideaInfo.topic,
+                        userReporter: reporter,
+                        report: {
+                            id: report?.id || '',
+                            moderatedReasonType,
+                            moderatedReasonText: report?.text || ''
+                        },
+                        linkViewTopic,
+                        linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                    }
+                );
+                reporterEmailOptions.images.push(
+                    {
+                        name: 'icon_ideation.png',
+                        file: path.join(templateRoot, 'images/Ideation.png')
+                    }
+                );
+                reporterEmailOptions.linkedData.translations = template.translations;
+                promisesToResolve.push(emailClient.sendString(template.body, reporterEmailOptions));
+            }
+        }
+
+        if (!promisesToResolve.length) {
+            return { done: [], errors: [] };
+        }
+
+        return handleAllPromises(promisesToResolve);
+    };
+
+    const _sendCommentReportModerate = async (commentId, report) => {
+        const [commentInfo] = await db
+            .query(
+                `
+                    SELECT
+                        c."id" as "comment.id",
+                        c."subject" as "comment.subject",
+                        c."text" as "comment.text",
+                        u."id" as "comment.creator.id",
+                        u."name" as "comment.creator.name",
+                        u."email" as "comment.creator.email",
+                        u."language" as "comment.creator.language",
+                        COALESCE(td."topicId", ti."topicId") as "topic.id",
+                        COALESCE(t_disc."title", t_idea."title") as "topic.title",
+                        i."ideationId" as "ideation.id",
+                        i."id" as "idea.id"
+                    FROM "Comments" c
+                        LEFT JOIN "Users" u ON (u.id = c."creatorId")
+                        LEFT JOIN "DiscussionComments" dc ON (dc."commentId" = c.id)
+                        LEFT JOIN "TopicDiscussions" td ON (td."discussionId" = dc."discussionId")
+                        LEFT JOIN "Topics" t_disc ON (t_disc.id = td."topicId")
+                        LEFT JOIN "IdeaComments" ic ON (ic."commentId" = c.id)
+                        LEFT JOIN "Ideas" i ON (i.id = ic."ideaId")
+                        LEFT JOIN "TopicIdeations" ti ON (ti."ideationId" = i."ideationId")
+                        LEFT JOIN "Topics" t_idea ON (t_idea.id = ti."topicId")
+                    WHERE c.id = :commentId
+                `,
+                {
+                    replacements: { commentId },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
+
+        if (!commentInfo || !commentInfo.topic?.id) {
+            logger.info('Comment moderated, skipping e-mail as comment topic could not be resolved', commentId);
+            return { done: [], errors: [] };
+        }
+
+        const linkViewTopic = commentInfo.idea?.id && commentInfo.ideation?.id
+            ? urlLib.getFe('/topics/:topicId/ideation/:ideationId/ideas/:ideaId', {
+                topicId: commentInfo.topic.id,
+                ideationId: commentInfo.ideation.id,
+                ideaId: commentInfo.idea.id
+            })
+            : urlLib.getFe('/topics/:topicId', { topicId: commentInfo.topic.id });
+
+        const reasonTypeKey = report?.type ? String(report.type).toUpperCase() : '';
+        const promisesToResolve = [];
+
+        if (commentInfo.comment?.creator?.email) {
+            const template = resolveTemplate('reportCommentModerateCreator', commentInfo.comment.creator.language || 'en');
+            const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+            const emailOptions = Object.assign(
+                _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                {
+                    subject: handleTranslation(template.translations, 'REPORT_COMMENT_MODERATE_CREATOR.SUBJECT'),
+                    to: commentInfo.comment.creator.email,
+                    comment: commentInfo.comment,
+                    topic: commentInfo.topic,
+                    toUser: commentInfo.comment.creator,
+                    report: {
+                        moderatedReasonType,
+                        moderatedReasonText: report?.text || ''
+                    },
+                    linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                }
+            );
+            emailOptions.images.push(
+                {
+                    name: 'icon_argument.png',
+                    file: path.join(templateRoot, 'images/Discussions.png')
+                }
+            );
+            emailOptions.linkedData.translations = template.translations;
+            promisesToResolve.push(emailClient.sendString(template.body, emailOptions));
+        }
+
+        const reporterId = report?.creatorId;
+        if (reporterId && reporterId !== commentInfo.comment?.creator?.id) {
+            const reporter = await User.findOne({
+                where: { id: reporterId },
+                attributes: ['id', 'name', 'email', 'language'],
+                raw: true
+            });
+            if (reporter?.email) {
+                const template = resolveTemplate('reportCommentModerateReporter', reporter.language || 'en');
+                const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+                const reporterEmailOptions = Object.assign(
+                    _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                    {
+                        subject: handleTranslation(template.translations, 'REPORT_COMMENT_MODERATE_REPORTER.SUBJECT'),
+                        to: reporter.email,
+                        comment: commentInfo.comment,
+                        topic: commentInfo.topic,
+                        userReporter: reporter,
+                        report: {
+                            id: report?.id || '',
+                            moderatedReasonType,
+                            moderatedReasonText: report?.text || ''
+                        },
+                        linkViewTopic,
+                        linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                    }
+                );
+                reporterEmailOptions.images.push(
+                    {
+                        name: 'icon_argument.png',
+                        file: path.join(templateRoot, 'images/Discussions.png')
+                    }
+                );
+                reporterEmailOptions.linkedData.translations = template.translations;
+                promisesToResolve.push(emailClient.sendString(template.body, reporterEmailOptions));
+            }
+        }
+
+        if (!promisesToResolve.length) {
+            return { done: [], errors: [] };
+        }
+
+        return handleAllPromises(promisesToResolve);
     };
 
     /**
@@ -2121,6 +2297,7 @@ module.exports = function (app) {
         sendTopicReportResolve: _sendTopicReportResolve,
         sendGroupMemberUserCreate: _sendGroupMemberUserCreate,
         sendCommentReport: _sendCommentReport,
+        sendCommentReportModerate: _sendCommentReportModerate,
         sendIdeaCommentReport: _sendIdeaCommentReport,
         sendIdeaReport: _sendIdeaReport,
         sendIdeaReportModerate: _sendIdeaReportModerate,

@@ -269,7 +269,7 @@
     }
   },
   "attachments": {
-    "limit": 10
+    "limit": 25
   },
   "storage": {
     "maxFileSize": 52428800,

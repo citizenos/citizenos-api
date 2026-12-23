@@ -155,6 +155,10 @@ module.exports = function createTopicReportsService (app, { getById }) {
             throw DomainError.notFound('Topic report not found');
         }
 
+        if (!topicReport.moderatedReasonType || topicReport.resolvedAt) {
+            throw DomainError.badRequest('Topic report is not pending review');
+        }
+
         await emailLib.sendTopicReportReview(topicReport, text);
     };
 

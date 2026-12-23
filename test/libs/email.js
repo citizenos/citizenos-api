@@ -635,5 +635,142 @@ suite('Email', function () {
             assert.include(etComment.options.notificationText, 'Kasutaja');
             assert.notInclude(etComment.options.notificationText, 'User ');
         });
+
+        test('#351 idea moderation notifies author and reporter (including anonymous idea) in EN and ET', async function () {
+            const ideation = await models.Ideation.create({
+                question: 'Wave 5 Ideation',
+                creatorId: creator.id
+            });
+            await models.TopicIdeation.create({
+                topicId: slashTopic.id,
+                ideationId: ideation.id
+            });
+            const authoredIdeaEn = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: recipientEn.id,
+                statement: 'Wave 5 Authored Idea EN',
+                description: 'Desc EN',
+                status: 'published'
+            });
+            const anonIdea = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: null,
+                statement: 'Wave 5 Anonymous Idea',
+                description: 'Anon desc',
+                status: 'published'
+            });
+
+            const sent = await withSendSpy(async () => {
+                const resBoth = await emailLib.sendIdeaReportModerate(authoredIdeaEn.id, {
+                    id: 'rep-w5-idea-1',
+                    creatorId: recipientEt.id,
+                    type: 'spam',
+                    text: 'Wave 5 idea spam reason'
+                });
+                assert.lengthOf(resBoth.errors, 0);
+
+                const resAnon = await emailLib.sendIdeaReportModerate(anonIdea.id, {
+                    id: 'rep-w5-idea-2',
+                    creatorId: recipientEt.id,
+                    type: 'abuse',
+                    text: 'Wave 5 anonymous idea report'
+                });
+                assert.lengthOf(resAnon.errors, 0);
+
+                const resSameUser = await emailLib.sendIdeaReportModerate(authoredIdeaEn.id, {
+                    id: 'rep-w5-idea-3',
+                    creatorId: recipientEn.id,
+                    type: 'spam',
+                    text: 'Self report'
+                });
+                assert.lengthOf(resSameUser.errors, 0);
+            });
+
+            assert.lengthOf(sent, 4);
+            const authorMail = sent.find((m) => m.options.to === recipientEn.email && m.options.subject.includes('Your idea'));
+            const reporterEtMail = sent.find((m) => m.options.to === recipientEt.email && m.options.report.id === 'rep-w5-idea-1');
+            const anonReporterMail = sent.find((m) => m.options.to === recipientEt.email && m.options.report.id === 'rep-w5-idea-2');
+            assert.isOk(authorMail);
+            assert.isOk(reporterEtMail);
+            assert.isOk(anonReporterMail);
+            assert.include(reporterEtMail.options.subject, 'Moderaator');
+            assert.equal(reporterEtMail.options.linkViewModerationGuidelines, config.email.linkViewModerationGuidelines);
+        });
+
+        test('#351 comment moderation notifies author and reporter for discussion arguments and idea replies in EN and ET', async function () {
+            const discussion = await models.Discussion.create({
+                question: 'Wave 5 Discussion',
+                creatorId: creator.id
+            });
+            await models.TopicDiscussion.create({
+                topicId: slashTopic.id,
+                discussionId: discussion.id
+            });
+            const discComment = await models.Comment.create({
+                type: models.Comment.TYPES.pro,
+                subject: 'Wave 5 Argument',
+                text: 'Discussion argument body',
+                creatorId: recipientEn.id
+            });
+            await models.DiscussionComment.create({
+                discussionId: discussion.id,
+                commentId: discComment.id
+            });
+
+            const ideation = await models.Ideation.create({
+                question: 'Wave 5 Reply Ideation',
+                creatorId: creator.id
+            });
+            await models.TopicIdeation.create({
+                topicId: slashTopic.id,
+                ideationId: ideation.id
+            });
+            const idea = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: creator.id,
+                statement: 'Wave 5 Reply Idea',
+                description: 'Desc',
+                status: 'published'
+            });
+            const ideaReply = await models.Comment.create({
+                type: models.Comment.TYPES.reply,
+                subject: 'Wave 5 Idea Reply',
+                text: 'Idea reply body',
+                creatorId: recipientEt.id
+            });
+            await models.IdeaComment.create({
+                ideaId: idea.id,
+                commentId: ideaReply.id
+            });
+
+            const sent = await withSendSpy(async () => {
+                const resDisc = await emailLib.sendCommentReportModerate(discComment.id, {
+                    id: 'rep-w5-disc-1',
+                    creatorId: recipientEt.id,
+                    type: 'abuse',
+                    text: 'Discussion abuse reason'
+                });
+                assert.lengthOf(resDisc.errors, 0);
+
+                const resIdeaReply = await emailLib.sendCommentReportModerate(ideaReply.id, {
+                    id: 'rep-w5-reply-1',
+                    creatorId: recipientEn.id,
+                    type: 'spam',
+                    text: 'Idea reply spam reason'
+                });
+                assert.lengthOf(resIdeaReply.errors, 0);
+            });
+
+            assert.lengthOf(sent, 4);
+            const discAuthorEn = sent.find((m) => m.options.to === recipientEn.email && m.options.subject.includes('Your comment'));
+            const discReporterEt = sent.find((m) => m.options.to === recipientEt.email && m.options.report.id === 'rep-w5-disc-1');
+            const replyAuthorEt = sent.find((m) => m.options.to === recipientEt.email && m.options.subject.includes('kommentaari'));
+            const replyReporterEn = sent.find((m) => m.options.to === recipientEn.email && m.options.report.id === 'rep-w5-reply-1');
+            assert.isOk(discAuthorEn);
+            assert.isOk(discReporterEt);
+            assert.isOk(replyAuthorEt);
+            assert.isOk(replyReporterEn);
+            assert.include(replyReporterEn.options.linkViewTopic, `/ideation/${ideation.id}/ideas/${idea.id}`);
+        });
     });
 });

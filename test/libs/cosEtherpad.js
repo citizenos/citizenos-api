@@ -45,8 +45,37 @@ suite('cosEtherpad', function () {
             assert.equal(user.language, parsedUrl.searchParams.get('lang'));
 
             const jwtPayload = jwt.decode(parsedUrl.searchParams.get('jwt'));
+            assert.equal(jwtPayload.exp - jwtPayload.iat, 900);
             delete user.language; // Remove, as it's not in the JWT payload
             assert.deepEqual(jwtPayload.user, user);
+        });
+
+    });
+
+    suite('readPadTopic HTML normalization (#265)', function () {
+
+        test('Converts text-align into class without duplicating class= and collapses trailing br', async function () {
+            const etherpadClient = app.get('etherpadClient');
+            const origGetHTMLAsync = etherpadClient.getHTMLAsync;
+            etherpadClient.getHTMLAsync = async () => ({
+                html: '<!DOCTYPE HTML><html><body>' +
+                    '<h1 style="text-align: center">Title</h1><br>' +
+                    '<p class="lead" style="text-align: right; color: red">Body</p><br>' +
+                    '<ul class="indent" style="list-style-type: none;"><li>Item</li></ul>' +
+                    '</body></html>'
+            });
+            try {
+                const html = await cosEtherpad.readPadTopic(uuid.v4());
+                assert.include(html, '<h1 class="center">Title</h1>');
+                assert.notInclude(html, '</h1><br>');
+                assert.include(html, '<p class="lead right" style="color: red">Body</p>');
+                assert.notInclude(html, '</p><br>');
+                assert.include(html, '<ul class="indent" style="list-style-type: none;">');
+                const ulTag = html.match(/<ul[^>]*>/)[0];
+                assert.equal((ulTag.match(/class=/g) || []).length, 1);
+            } finally {
+                etherpadClient.getHTMLAsync = origGetHTMLAsync;
+            }
         });
 
     });

@@ -74,6 +74,12 @@
   "REPORT_COMMENT_MODERATOR": {
     "SUBJECT": "Просим Вас модерировать этот вклад, в отношении которого была составлена жалоба"
   },
+  "REPORT_COMMENT_MODERATE_CREATOR": {
+    "SUBJECT": "Модератор рассмотрел ваш комментарий"
+  },
+  "REPORT_COMMENT_MODERATE_REPORTER": {
+    "SUBJECT": "Модератор рассмотрел комментарий, о котором вы сообщили"
+  },
   "REPORT_IDEA_COMMENT_CREATOR": {
     "SUBJECT": "Ваш ответ на идею был отмечен как неуместный"
   },
@@ -85,6 +91,9 @@
   },
   "REPORT_IDEA_MODERATE_CREATOR": {
     "SUBJECT": "Модератор рассмотрел вашу идею"
+  },
+  "REPORT_IDEA_MODERATE_REPORTER": {
+    "SUBJECT": "Модератор рассмотрел идею, о которой вы сообщили"
   },
   "REPORT_IDEA_MODERATOR": {
     "SUBJECT": "В теме, которую вы модерируете, была отмечена неуместная идея"

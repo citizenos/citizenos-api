@@ -74,6 +74,12 @@
   "REPORT_COMMENT_MODERATOR": {
     "SUBJECT": "Bitte moderieren Sie diesen gemeldeten Diskussionsinhalt"
   },
+  "REPORT_COMMENT_MODERATE_CREATOR": {
+    "SUBJECT": "Dein Kommentar wurde von einem Moderator überprüft"
+  },
+  "REPORT_COMMENT_MODERATE_REPORTER": {
+    "SUBJECT": "Ein Moderator hat den von dir gemeldeten Kommentar überprüft"
+  },
   "REPORT_IDEA_COMMENT_CREATOR": {
     "SUBJECT": "Ihre Antwort auf eine Idee wurde als unangemessen gemeldet"
   },
@@ -85,6 +91,9 @@
   },
   "REPORT_IDEA_MODERATE_CREATOR": {
     "SUBJECT": "Deine Idee wurde von einem Moderator überprüft"
+  },
+  "REPORT_IDEA_MODERATE_REPORTER": {
+    "SUBJECT": "Ein Moderator hat die von dir gemeldete Idee überprüft"
   },
   "REPORT_IDEA_MODERATOR": {
     "SUBJECT": "Eine Idee wurde in einem Thema gemeldet, das Sie moderieren"

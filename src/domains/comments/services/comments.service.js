@@ -574,7 +574,7 @@ module.exports = function createCommentsService (app, deps = {}) {
             // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
             const commentReport = (await db.query(
                 `
-                        SELECT c."id" as "comment.id", c."updatedAt" as "comment.updatedAt", r."id" as "report.id", r."createdAt" as "report.createdAt"
+                        SELECT c."id" as "comment.id", c."updatedAt" as "comment.updatedAt", r."id" as "report.id", r."createdAt" as "report.createdAt", r."creatorId" as "report.creatorId"
                         FROM "CommentReports" cr
                         LEFT JOIN "Reports" r ON (r.id = cr."reportId")
                         LEFT JOIN "Comments" c ON (c.id = cr."commentId")
@@ -634,6 +634,21 @@ module.exports = function createCommentsService (app, deps = {}) {
 
                 await cosActivities.deleteActivity(c, targetEntity, { type: 'Moderator', id: moderatorUserId, ip: activityContext?.ip }, activityContextStr, t);
             });
+
+            const emailLib = app.get('email');
+            if (emailLib && typeof emailLib.sendCommentReportModerate === 'function') {
+                try {
+                    await emailLib.sendCommentReportModerate(comment.id, {
+                        id: report.id,
+                        createdAt: report.createdAt,
+                        creatorId: report.creatorId,
+                        type,
+                        text
+                    });
+                } catch (emailErr) {
+                    app.get('logger')?.error('Failed to send comment moderation email:', emailErr);
+                }
+            }
         };
 
         const createVote = async function ({ parentRef = {}, commentId, value, userId, activityContext }) {

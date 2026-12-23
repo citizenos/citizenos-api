@@ -150,12 +150,20 @@ module.exports = function createTopicMembersService (app, { getById }) {
             ) tm
             LEFT JOIN "TopicMemberUsers" tmu ON (tmu."userId" = tm.id AND tmu."topicId" = :topicId)
             LEFT JOIN (
-                SELECT gm."userId", tmg."groupId", tmg."topicId", tmg.level, g.name
+                SELECT
+                    gm."userId",
+                    tmg."groupId",
+                    tmg."topicId",
+                    tmg.level,
+                    CASE
+                        WHEN g.visibility = 'public' OR viewer_gmu.level IS NOT NULL THEN g.name
+                        ELSE NULL
+                    END AS name
                 FROM "GroupMemberUsers" gm
-                LEFT JOIN "TopicMemberGroups" tmg ON tmg."groupId" = gm."groupId"
-                LEFT JOIN "Groups" g ON g.id = tmg."groupId" AND g."deletedAt" IS NULL
+                JOIN "TopicMemberGroups" tmg ON tmg."groupId" = gm."groupId" AND tmg."deletedAt" IS NULL
+                JOIN "Groups" g ON g.id = tmg."groupId" AND g."deletedAt" IS NULL
+                LEFT JOIN "GroupMemberUsers" viewer_gmu ON viewer_gmu."groupId" = g.id AND viewer_gmu."userId" = :userId AND viewer_gmu."deletedAt" IS NULL
                 WHERE gm."deletedAt" IS NULL
-                AND tmg."deletedAt" IS NULL
             ) tmg ON tmg."topicId" = :topicId AND (tmg."userId" = tm.id)
             ${joinForAdmin}
             ${where}
