@@ -74,6 +74,12 @@
   "REPORT_COMMENT_MODERATOR": {
     "SUBJECT": "Please moderate this reported discussion content"
   },
+  "REPORT_COMMENT_MODERATE_CREATOR": {
+    "SUBJECT": "Your comment has been reviewed by a moderator"
+  },
+  "REPORT_COMMENT_MODERATE_REPORTER": {
+    "SUBJECT": "A moderator has reviewed the comment you reported"
+  },
   "REPORT_IDEA_COMMENT_CREATOR": {
     "SUBJECT": "Your reply to an idea has been reported as inappropriate"
   },
@@ -85,6 +91,9 @@
   },
   "REPORT_IDEA_MODERATE_CREATOR": {
     "SUBJECT": "Your idea has been reviewed by a moderator"
+  },
+  "REPORT_IDEA_MODERATE_REPORTER": {
+    "SUBJECT": "A moderator has reviewed the idea you reported"
   },
   "REPORT_IDEA_MODERATOR": {
     "SUBJECT": "An idea has been reported in a topic you moderate"
