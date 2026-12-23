@@ -1,6 +1,7 @@
 'use strict';
 
 const { MAX_OFFSET, parseLimit, parseOffset, parsePage } = require('../shared/utils/pagination');
+const { escapeLike, tokenizeSearch, buildMultiWordIlike } = require('../shared/utils/search');
 
 module.exports = function (app) {
     const models = app.get('models');
@@ -10,11 +11,9 @@ module.exports = function (app) {
     const Group = models.Group;
     const Topic = models.Topic;
 
-    const escapeLike = (val) => String(val).replace(/[\\%_]/g, '\\$&');
-
     const search = async (query, user) => {
         const rawStr = typeof query.str === 'string' ? query.str : ''; // Search string
-        const escapedStr = escapeLike(rawStr);
+        const searchTokens = tokenizeSearch(rawStr);
         const limitMax = 100;
         const limitDefault = 10;
         let userId = null;
@@ -52,6 +51,10 @@ module.exports = function (app) {
         } else if (!include) {
             include = ['public.topic', 'public.group'];
         }
+        include = include
+            .flatMap((entry) => String(entry).split(','))
+            .map((entry) => entry.trim())
+            .filter(Boolean);
 
         params.forEach(function (param) {
             if (['str', 'include', 'limit', 'page'].indexOf(param) === -1) {
@@ -82,9 +85,11 @@ module.exports = function (app) {
                     if (model === 'topic') {
                         levelComparer = '>';
                         level = 'none';
-                        let myTopicWhere = ` t."deletedAt" IS NULL
-                                    AND t.title ILIKE :str
-                                    `;
+                        const topicTitleMatch = buildMultiWordIlike('t.title', rawStr, 'myTopicTok');
+                        let myTopicWhere = ` t."deletedAt" IS NULL `;
+                        if (topicTitleMatch.clause) {
+                            myTopicWhere += ` AND ${topicTitleMatch.clause} `;
+                        }
 
                         fields.forEach(function (field) {
                             const fieldBuild = field.split('.');
@@ -179,7 +184,7 @@ module.exports = function (app) {
                                     LEFT JOIN "TopicFavourites" tf ON tf."topicId" = t.id AND tf."userId" = :userId
                                 WHERE ${myTopicWhere}
                                 GROUP BY t.id, tmup.level, tmgp.level, muc.count, mgc.count, tv."voteId", tf."topicId"
-                                ORDER BY t.title ASC
+                                ORDER BY t."createdAt" DESC, t.title ASC
                                 LIMIT :limit
                                 OFFSET :offset
                             ;`;
@@ -192,7 +197,7 @@ module.exports = function (app) {
                                         userId: userId,
                                         partnerId: partnerId,
                                         statuses: statuses,
-                                        str: '%' + escapedStr + '%',
+                                        ...topicTitleMatch.replacements,
                                         level: level,
                                         limit: limit,
                                         offset: offset
@@ -234,6 +239,9 @@ module.exports = function (app) {
 
                         whereCondition += ` AND gm.level::"enum_GroupMemberUsers_level" ${levelComparer} :level `;
 
+                        const groupNameMatch = buildMultiWordIlike('g.name', rawStr, 'myGroupTok');
+                        const groupNameWhere = groupNameMatch.clause ? `${groupNameMatch.clause} AND ` : '';
+
                         const groupsResult = await db
                             .query(
                                 `SELECT
@@ -243,19 +251,18 @@ module.exports = function (app) {
                                         gm.level as "permission.level"
                                     FROM "Groups" g
                                         JOIN "GroupMemberUsers" gm ON (gm."groupId" = g.id)
-                                    WHERE g.name ILIKE :str
-                                        AND g."deletedAt" IS NULL
+                                    WHERE ${groupNameWhere} g."deletedAt" IS NULL
                                         AND gm."deletedAt" is NULL
                                         AND gm."userId" = :userId
                                         ${whereCondition}
-                                            ORDER BY g.name ASC
+                                            ORDER BY g."createdAt" DESC, g.name ASC
                                             LIMIT :limit
                                             OFFSET :offset
                                             ;`,
                                 {
                                     replacements: {
                                         userId: userId,
-                                        str: '%' + escapedStr + '%',
+                                        ...groupNameMatch.replacements,
                                         level: level,
                                         limit: limit,
                                         offset: offset
@@ -287,18 +294,23 @@ module.exports = function (app) {
 
                 if (context === 'public') {
                     if (model === 'topic') {
+                        const publicTopicWhere = {
+                            visibility: Topic.VISIBILITY.public
+                        };
+                        if (searchTokens.length) {
+                            publicTopicWhere[Op.and] = searchTokens.map((token) => ({
+                                title: {
+                                    [Op.iLike]: `%${escapeLike(token)}%`
+                                }
+                            }));
+                        }
                         const publicTopicsResult = await Topic
                             .findAndCountAll({
-                                where: {
-                                    title: {
-                                        [Op.iLike]: '%' + escapedStr + '%'
-                                    },
-                                    visibility: Topic.VISIBILITY.public
-                                },
+                                where: publicTopicWhere,
                                 attributes: ['id', 'title', 'status', 'visibility', 'hashtag', 'categories', 'endsAt', 'createdAt'],
                                 limit: limit,
                                 offset: offset,
-                                orderby: { title: 'ASC' }
+                                order: [['createdAt', 'DESC'], ['title', 'ASC']]
                             });
 
                         searchResults.push({
@@ -307,23 +319,23 @@ module.exports = function (app) {
                             status: statuses
                         });
                     } else if (model === 'group') {
+                        const publicGroupWhere = {
+                            visibility: Topic.VISIBILITY.public
+                        };
+                        if (searchTokens.length) {
+                            publicGroupWhere[Op.and] = searchTokens.map((token) => ({
+                                name: {
+                                    [Op.iLike]: `%${escapeLike(token)}%`
+                                }
+                            }));
+                        }
                         const publicGroupsResult = await Group
                             .findAndCountAll({
-                                where: {
-                                    [Op.and]: [
-                                        {
-                                            name: {
-                                                [Op.iLike]: escapedStr + '%'
-                                            }
-                                        },
-                                        {
-                                            visibility: Topic.VISIBILITY.public
-                                        }
-                                    ]
-                                },
+                                where: publicGroupWhere,
                                 attributes: ['id', 'name'],
                                 limit: limit,
-                                offset: offset
+                                offset: offset,
+                                order: [['createdAt', 'DESC'], ['name', 'ASC']]
                             });
 
                         searchResults.push({

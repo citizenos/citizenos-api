@@ -3,6 +3,7 @@
 const validator = require('validator');
 const DomainError = require('../shared/utils/DomainError');
 const { parseLimit, parseOffset } = require('../shared/utils/pagination');
+const { buildMultiWordIlike } = require('../shared/utils/search');
 
 /**
  * Query model for Topic read views (`readPublicTopic`, `readAuthTopic`) and topic listings
@@ -785,10 +786,10 @@ module.exports = function createTopicReadModelQuery (app) {
             }
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawTitle = queryParams.title || queryParams.search;
+        const userTitleMatch = buildMultiWordIlike('t.title', rawTitle, 'userTitleTok');
+        if (userTitleMatch.clause) {
+            where += ` AND ${userTitleMatch.clause} `;
         }
 
         const orderBy = queryParams.orderBy;
@@ -974,7 +975,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         visibility: visibility,
                         statuses: statuses,
                         creatorId: creatorId,
-                        title: title,
+                        ...userTitleMatch.replacements,
                         language: language,
                         country: country,
                         offset: offset,
@@ -1169,10 +1170,10 @@ module.exports = function createTopicReadModelQuery (app) {
             where += ' AND t."sourcePartnerId" IN (:partnerId)';
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawPublicTitle = queryParams.title || queryParams.search;
+        const publicTitleMatch = buildMultiWordIlike('t.title', rawPublicTitle, 'pubTitleTok');
+        if (publicTitleMatch.clause) {
+            where += ` AND ${publicTitleMatch.clause} `;
         }
 
         // Raw SQL: paginated public topics without exposing private join tokens, with latest vote/ideation and window countTotal
@@ -1293,7 +1294,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         categories: categories,
                         statuses: statuses,
                         limit: limit,
-                        title: title,
+                        ...publicTitleMatch.replacements,
                         offset: offset,
                         country: country,
                         language: language

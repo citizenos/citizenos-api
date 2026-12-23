@@ -5,6 +5,7 @@ const path = require('path');
 const validator = require('validator');
 const DomainError = require('../../../shared/utils/DomainError');
 const { parseLimit, parseOffset } = require('../../../shared/utils/pagination');
+const { buildMultiWordIlike } = require('../../../shared/utils/search');
 const createGroupMembersService = require('./groupMembers.service');
 const createGroupInvitesService = require('./groupInvites.service');
 const createGroupRequestsService = require('./groupRequests.service');
@@ -264,7 +265,8 @@ module.exports = function (app) {
         let returnFields = '';
         let where = ` WHERE g."deletedAt" IS NULL AND gmu."deletedAt" is NULL AND gmu."userId" = :userId `;
 
-        if (search) where += ` AND g.name ILIKE :search `;
+        const userGroupSearchMatch = buildMultiWordIlike('g.name', search, 'userGroupTok');
+        if (userGroupSearchMatch.clause) where += ` AND ${userGroupSearchMatch.clause} `;
         if (creatorId) where += ` AND c.id =:creatorId `;
         if (favourite) where += ` AND gf."groupId" = g.id AND gf."userId" = :userId`;
         if (country) where += ` AND g.country ILIKE :country `;
@@ -386,7 +388,7 @@ module.exports = function (app) {
             ${orderBySql}
             OFFSET :offset LIMIT :limit;`,
             {
-                replacements: { userId, visibility, creatorId, offset: safeOffset, limit: safeLimit, country, language, search: '%' + search + '%' },
+                replacements: { userId, visibility, creatorId, offset: safeOffset, limit: safeLimit, country, language, ...userGroupSearchMatch.replacements },
                 type: db.QueryTypes.SELECT,
                 raw: true,
                 nest: true
@@ -787,8 +789,9 @@ module.exports = function (app) {
         let where = ` g.visibility = 'public'
         AND g.name IS NOT NULL
         AND g."deletedAt" IS NULL `;
-        if (name) {
-            where += ' AND g.name ILIKE :search ';
+        const publicGroupSearchMatch = buildMultiWordIlike('g.name', name, 'pubGroupTok');
+        if (publicGroupSearchMatch.clause) {
+            where += ` AND ${publicGroupSearchMatch.clause} `;
         }
 
         if (sourcePartnerId) {
@@ -938,7 +941,7 @@ module.exports = function (app) {
                         order: safeOrder,
                         country,
                         language,
-                        search: `%${name}%`,
+                        ...publicGroupSearchMatch.replacements,
                         offset: safeOffset
                     },
                     type: db.QueryTypes.SELECT,
