@@ -363,7 +363,7 @@ module.exports = function createTopicMembersService (app, { getById }) {
                     SELECT
                         g.id,
                         CASE
-                            WHEN gmu.level IS NOT NULL THEN g.name
+                            WHEN gmu.level IS NOT NULL OR g.visibility = 'public' THEN g.name
                             ELSE NULL
                         END as "name",
                         g."createdAt",
@@ -514,17 +514,27 @@ module.exports = function createTopicMembersService (app, { getById }) {
                         [Op.in]: groupIds
                     }
                 },
+                paranoid: false,
                 transaction: t
             });
-            const findOrCreateTopicMemberGroups = allowedGroups.map(function (group) {
+            const findOrCreateTopicMemberGroups = allowedGroups.map(async function (group) {
                 const member = members.find((o) => o.groupId === group.id);
-
-                return TopicMemberGroup
-                    .upsert({
-                        topicId: topicId,
-                        groupId: member.groupId,
-                        level: member.level || TopicMemberUser.LEVELS.read
-                    }, { transaction: t });
+                const level = member.level || TopicMemberUser.LEVELS.read;
+                const existing = existingMembers.find((item) => item.groupId === member.groupId);
+                if (existing) {
+                    if (existing.deletedAt) {
+                        await existing.restore({ transaction: t });
+                    }
+                    existing.level = level;
+                    await existing.save({ transaction: t });
+                    return [existing, false];
+                }
+                const created = await TopicMemberGroup.create({
+                    topicId: topicId,
+                    groupId: member.groupId,
+                    level
+                }, { transaction: t });
+                return [created, true];
             });
 
             const memberGroupActivities = [];
@@ -532,7 +542,7 @@ module.exports = function createTopicMembersService (app, { getById }) {
             results.forEach((inspection) => {
                 if (inspection.status === 'fulfilled') {
                     const member = inspection.value[0];
-                    const exists = existingMembers.find((item) => item.groupId === member.groupId);
+                    const exists = existingMembers.find((item) => item.groupId === member.groupId && !item.deletedAt);
                     const memberGroup = member.toJSON();
                     if (!exists) {
                         groupIdsToInvite.push(memberGroup.groupId);
@@ -627,18 +637,15 @@ module.exports = function createTopicMembersService (app, { getById }) {
     };
 
     const updateTopicMemberGroup = async function ({ topicId, memberId, level, userId, activityContext }) {
-        const results = await checkPermissionsForGroups(memberId, userId);
-
-        if (!results || !results[0] || results[0].id !== memberId) {
-            throw DomainError.forbidden();
-        }
-
         const topicMemberGroup = await TopicMemberGroup.findOne({
             where: {
                 topicId: topicId,
                 groupId: memberId
             }
         });
+        if (!topicMemberGroup) {
+            throw DomainError.notFound('Group member not found');
+        }
 
         const activityContextStr = getActivityContextStr(activityContext);
 
@@ -810,12 +817,6 @@ module.exports = function createTopicMembersService (app, { getById }) {
     };
 
     const removeTopicMemberGroup = async function ({ topicId, memberId, userId, activityContext }) {
-        const results = await checkPermissionsForGroups(memberId, userId);
-
-        if (!results || !results[0] || results[0].id !== memberId) {
-            throw DomainError.forbidden();
-        }
-
         // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
         const topicMemberGroup = await db
             .query(
@@ -852,7 +853,7 @@ module.exports = function createTopicMembersService (app, { getById }) {
                     "TopicMemberGroups" tmg
                 JOIN "Topics" t
                     ON t.id = tmg."topicId"
-                JOIN "TopicJoins" tj
+                LEFT JOIN "TopicJoins" tj
                     ON (tj."topicId" = t.id AND tj."deletedAt" IS NULL)
                 JOIN "Groups" g
                     ON g.id = tmg."groupId"
@@ -872,7 +873,10 @@ module.exports = function createTopicMembersService (app, { getById }) {
                 }
             );
         const row = topicMemberGroup && topicMemberGroup[0];
-        const topic = Topic.build(row ? row.Topic : {});
+        if (!row) {
+            throw DomainError.notFound('Group member not found');
+        }
+        const topic = Topic.build(row.Topic);
         topic.dataValues.id = topicId;
         const group = Group.build(row ? row.Group : {});
         group.dataValues.id = memberId;

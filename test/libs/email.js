@@ -306,4 +306,334 @@ suite('Email', function () {
             });
         });
     });
+
+    suite('Wave 4 email regressions', function () {
+        const agent = request.agent(app);
+        const agent2 = request.agent(app);
+        const agent3 = request.agent(app);
+        let creator;
+        let recipientEn;
+        let recipientEt;
+        let untitledTopic;
+        let slashTopic;
+
+        suiteSetup(async () => {
+            creator = await userLib.createUserAndLogin(agent, null, null, null);
+            recipientEn = await userLib.createUserAndLogin(agent2);
+            recipientEt = await userLib.createUserAndLogin(agent3);
+            await models.User.update({ language: 'et' }, { where: { id: recipientEt.id } });
+            await models.User.update({ language: 'en' }, { where: { id: recipientEn.id } });
+            recipientEn.language = 'en';
+            recipientEt.language = 'et';
+
+            untitledTopic = await Topic.create({
+                title: null,
+                status: Topic.STATUSES.draft,
+                visibility: Topic.VISIBILITY.private,
+                creatorId: creator.id,
+                padUrl: `https://pad.test/p/wave4-untitled-${Date.now()}`
+            });
+            slashTopic = (await topicLib.topicCreate(agent, creator.id, "Foo/Bar & 'Baz'", Topic.STATUSES.inProgress, '<p>Body</p>')).body.data;
+        });
+
+        const withSendSpy = async (fn) => {
+            const emailClient = app.get('emailClient');
+            const origSend = emailClient.sendString;
+            const sent = [];
+            emailClient.sendString = async function (body, options) {
+                sent.push({ body, options: { ...options } });
+                return await origSend.call(emailClient, body, options);
+            };
+            try {
+                await fn(sent);
+            } finally {
+                emailClient.sendString = origSend;
+            }
+            return sent;
+        };
+
+        test('#145/#167 untitled draft invite uses fallback title without UUID/URL leak across locales', async function () {
+            const inviteEn = await TopicInviteUser.create({
+                topicId: untitledTopic.id,
+                creatorId: creator.id,
+                userId: recipientEn.id,
+                level: 'edit'
+            });
+            const inviteEt = await TopicInviteUser.create({
+                topicId: untitledTopic.id,
+                creatorId: creator.id,
+                userId: recipientEt.id,
+                level: 'edit'
+            });
+
+            const sent = await withSendSpy(async () => {
+                const res = await emailLib.sendTopicMemberUserInviteCreate([inviteEn, inviteEt]);
+                assert.lengthOf(res.errors, 0);
+            });
+
+            assert.lengthOf(sent, 2);
+            const enMail = sent.find((m) => m.options.to === recipientEn.email).options;
+            const etMail = sent.find((m) => m.options.to === recipientEt.email).options;
+            assert.isOk(enMail);
+            assert.isOk(etMail);
+            assert.notInclude(enMail.subject, untitledTopic.id);
+            assert.notInclude(etMail.subject, untitledTopic.id);
+            assert.notInclude(enMail.topic.title, 'http');
+            assert.notInclude(etMail.topic.title, 'http');
+            assert.notInclude(etMail.subject, inviteEn.id);
+            assert.equal(enMail.topic.title, 'Untitled topic');
+            assert.equal(etMail.topic.title, 'Pealkirjata teema');
+        });
+
+        test('#200 email subject does not HTML-escape slash, ampersand or quote', async function () {
+            const sent = await withSendSpy(async () => {
+                const res = await emailLib.sendTopicNotification({
+                    topicIds: [slashTopic.id],
+                    groupIds: [],
+                    data: { type: 'Update', object: { '@type': 'Topic', id: slashTopic.id } },
+                    string: 'NOTIFICATIONS.NOTIFICATION_USER_CREATE_TOPIC',
+                    values: { userName: 'Alice', topicTitle: slashTopic.title }
+                }, [{ id: recipientEn.id, name: 'EN', email: recipientEn.email, language: 'en' }]);
+                assert.lengthOf(res.errors, 0);
+            });
+
+            assert.lengthOf(sent, 1);
+            assert.include(sent[0].options.subject, "Foo/Bar & 'Baz'");
+            assert.notInclude(sent[0].options.subject, '&#x2F;');
+            assert.notInclude(sent[0].options.subject, '&amp;');
+            assert.notInclude(sent[0].options.subject, '&#39;');
+        });
+
+        test('#221 comment, idea-comment and idea report emails include linkViewModerationGuidelines', async function () {
+            const ideation = await models.Ideation.create({
+                question: 'Q?',
+                creatorId: creator.id
+            });
+            await models.TopicIdeation.create({
+                topicId: slashTopic.id,
+                ideationId: ideation.id
+            });
+            const idea = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: recipientEn.id,
+                statement: 'Idea statement',
+                description: 'Idea description',
+                status: 'published'
+            });
+            const discussion = (await discussionLib.discussionCreate(agent, creator.id, slashTopic.id, 'Discuss Q?')).body.data;
+            const comment = (await discussionLib.topicCommentCreate(agent, creator.id, slashTopic.id, discussion.id, null, null, Comment.TYPES.pro, 'Sub', 'Body')).body.data;
+            const ideaComment = await Comment.create({
+                subject: 'Idea reply',
+                text: 'Reply body',
+                type: Comment.TYPES.reply,
+                creatorId: recipientEn.id
+            });
+            await models.IdeaComment.create({ ideaId: idea.id, commentId: ideaComment.id });
+            const rep = await Report.create({ type: Report.TYPES.spam, text: 'spam', creatorId: creator.id, creatorIp: '127.0.0.1' });
+
+            const sent = await withSendSpy(async () => {
+                const res1 = await emailLib.sendCommentReport(comment.id, rep);
+                assert.lengthOf(res1.errors, 0);
+                const res2 = await emailLib.sendIdeaCommentReport(ideaComment.id, rep);
+                assert.lengthOf(res2.errors, 0);
+                const res3 = await emailLib.sendIdeaReport(idea.id, rep);
+                assert.lengthOf(res3.errors, 0);
+            });
+
+            assert.isAtLeast(sent.length, 3);
+            sent.forEach(({ options }) => {
+                assert.equal(options.linkViewModerationGuidelines, config.email.linkViewModerationGuidelines);
+            });
+        });
+
+        test('#15 sendIdeaReportModerate emails EN and ET authors and skips anonymous idea', async function () {
+            const ideation = await models.Ideation.create({
+                question: 'Mod Q?',
+                creatorId: creator.id
+            });
+            await models.TopicIdeation.create({
+                topicId: slashTopic.id,
+                ideationId: ideation.id
+            });
+            const authoredIdeaEn = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: recipientEn.id,
+                statement: 'English authored idea',
+                description: 'English idea description',
+                status: 'published'
+            });
+            const authoredIdeaEt = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: recipientEt.id,
+                statement: 'Eestikeelne idee',
+                description: 'Eestikeelne idee kirjeldus',
+                status: 'published'
+            });
+            const anonIdea = await models.Idea.create({
+                ideationId: ideation.id,
+                authorId: null,
+                statement: 'Anon idea',
+                description: 'Desc',
+                status: 'published'
+            });
+
+            const sent = await withSendSpy(async () => {
+                const resEn = await emailLib.sendIdeaReportModerate(authoredIdeaEn.id, { type: 'spam', text: 'Moderated spam EN' });
+                assert.lengthOf(resEn.errors, 0);
+                const resEt = await emailLib.sendIdeaReportModerate(authoredIdeaEt.id, { type: 'spam', text: 'Modereeritud rämpspost ET' });
+                assert.lengthOf(resEt.errors, 0);
+                const anonRes = await emailLib.sendIdeaReportModerate(anonIdea.id, { type: 'spam', text: 'anon spam' });
+                assert.deepEqual(anonRes, { done: [], errors: [] });
+            });
+
+            assert.lengthOf(sent, 2);
+            const enMail = sent.find((m) => m.options.to === recipientEn.email).options;
+            const etMail = sent.find((m) => m.options.to === recipientEt.email).options;
+            assert.equal(enMail.linkViewModerationGuidelines, config.email.linkViewModerationGuidelines);
+            assert.equal(etMail.linkViewModerationGuidelines, config.email.linkViewModerationGuidelines);
+            assert.equal(enMail.report.moderatedReasonText, 'Moderated spam EN');
+            assert.equal(etMail.report.moderatedReasonText, 'Modereeritud rämpspost ET');
+        });
+
+        test('#27 topic status change notification (inProgress -> followUp) renders EN and ET status wording', async function () {
+            const notificationsService = app.get('notifications');
+            const activity = {
+                topicIds: [slashTopic.id],
+                groupIds: [],
+                data: {
+                    actor: { type: 'User', id: creator.id, name: creator.name || 'Creator' },
+                    type: 'Update',
+                    object: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title, status: 'followUp' },
+                    origin: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title, status: 'inProgress' },
+                    target: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title },
+                    result: [{ op: 'replace', path: '/status', value: 'followUp' }],
+                    resultObject: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title, status: 'followUp' }
+                }
+            };
+            notificationsService.buildActivityString(activity);
+            await notificationsService.getActivityValues(activity);
+            assert.equal(activity.string, 'NOTIFICATIONS.NOTIFICATION_USER_UPDATE_TOPIC_STATUS');
+
+            const sent = await withSendSpy(async () => {
+                const res = await emailLib.sendTopicNotification(activity, [recipientEn, recipientEt]);
+                assert.lengthOf(res.errors, 0);
+            });
+
+            assert.lengthOf(sent, 2);
+            const enMail = sent.find((m) => m.options.to === recipientEn.email).options;
+            const etMail = sent.find((m) => m.options.to === recipientEt.email).options;
+            assert.include(enMail.notificationText, 'in discussion');
+            assert.include(enMail.notificationText, 'in action');
+            assert.include(etMail.notificationText, 'ühisloomes');
+            assert.include(etMail.notificationText, 'elluviimisel');
+        });
+
+        test('#152 multi-field topic update (title, status, endsAt) sends non-empty EN and ET emails', async function () {
+            const notificationsService = app.get('notifications');
+            const activity = {
+                topicIds: [slashTopic.id],
+                groupIds: [],
+                data: {
+                    actor: { type: 'User', id: creator.id, name: creator.name || 'Creator' },
+                    type: 'Update',
+                    object: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title },
+                    origin: { '@type': 'Topic', id: slashTopic.id, title: 'Old Title', status: 'inProgress', endsAt: '2026-01-01T00:00:00.000Z' },
+                    target: { '@type': 'Topic', id: slashTopic.id, title: 'Old Title' },
+                    result: [
+                        { op: 'replace', path: '/title', value: slashTopic.title },
+                        { op: 'replace', path: '/status', value: 'voting' },
+                        { op: 'replace', path: '/endsAt', value: '2027-01-01T00:00:00.000Z' }
+                    ],
+                    resultObject: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title, status: 'voting', endsAt: '2027-01-01T00:00:00.000Z' }
+                }
+            };
+            notificationsService.buildActivityString(activity);
+            await notificationsService.getActivityValues(activity);
+            assert.equal(activity.string, 'NOTIFICATIONS.NOTIFICATION_USER_UPDATE_TOPIC_USERACTIVITYGROUP');
+
+            const sent = await withSendSpy(async () => {
+                const res = await emailLib.sendTopicNotification(activity, [recipientEn, recipientEt]);
+                assert.lengthOf(res.errors, 0);
+            });
+
+            assert.lengthOf(sent, 2);
+            sent.forEach(({ options }) => {
+                assert.isString(options.notificationText);
+                assert.isAbove(options.notificationText.trim().length, 0);
+            });
+        });
+
+        test('#206 & #12/#215 group request accepted and ideation notifications render EN and ET correctly', async function () {
+            const notificationsService = app.get('notifications');
+            const group = (await groupLib.create(agent, creator.id, `Wave4 Group ${Date.now()}`, null, null)).body.data;
+
+            const acceptActivity = {
+                topicIds: [],
+                groupIds: [group.id],
+                data: {
+                    actor: { type: 'User', id: creator.id, name: creator.name || 'Creator' },
+                    type: 'Accept',
+                    object: {
+                        '@type': 'Request',
+                        id: 'r-wave4',
+                        object: { '@type': 'Topic', id: slashTopic.id, title: slashTopic.title }
+                    },
+                    target: { '@type': 'Group', id: group.id, name: group.name }
+                }
+            };
+            notificationsService.buildActivityString(acceptActivity);
+            await notificationsService.getActivityValues(acceptActivity);
+            assert.equal(acceptActivity.values.topicTitle, slashTopic.title);
+
+            const createIdeaActivity = {
+                topicIds: [slashTopic.id],
+                groupIds: [],
+                data: {
+                    actor: { type: 'User', id: creator.id, name: creator.name || 'Creator' },
+                    type: 'Create',
+                    object: { '@type': 'Idea', id: 'idea-w4', topicId: slashTopic.id },
+                    target: { '@type': 'Ideation', id: 'ideation-w4' }
+                }
+            };
+            notificationsService.buildActivityString(createIdeaActivity);
+            await notificationsService.getActivityValues(createIdeaActivity);
+
+            const updateIdeaCommentActivity = {
+                topicIds: [slashTopic.id],
+                groupIds: [],
+                data: {
+                    actor: { type: 'User', id: creator.id, name: creator.name || 'Creator' },
+                    type: 'Update',
+                    object: { '@type': 'Comment', id: 'c-w4', topicId: slashTopic.id },
+                    origin: { '@type': 'Comment', id: 'c-w4', text: 'old' },
+                    target: { '@type': 'Idea', id: 'idea-w4' },
+                    result: [{ op: 'replace', path: '/text', value: 'new' }],
+                    resultObject: { '@type': 'Comment', id: 'c-w4', text: 'new' }
+                }
+            };
+            updateIdeaCommentActivity.string = 'NOTIFICATIONS.NOTIFICATION_USER_UPDATE_COMMENT_IDEA';
+            await notificationsService.getActivityValues(updateIdeaCommentActivity);
+
+            const sent = await withSendSpy(async () => {
+                const resAccept = await emailLib.sendTopicNotification(acceptActivity, [recipientEn, recipientEt]);
+                assert.lengthOf(resAccept.errors, 0);
+                const resIdea = await emailLib.sendTopicNotification(createIdeaActivity, [recipientEn, recipientEt]);
+                assert.lengthOf(resIdea.errors, 0);
+                const resComment = await emailLib.sendTopicNotification(updateIdeaCommentActivity, [recipientEn, recipientEt]);
+                assert.lengthOf(resComment.errors, 0);
+            });
+
+            assert.lengthOf(sent, 6);
+            assert.include(sent[0].options.subject, slashTopic.title);
+            assert.include(sent[0].options.notificationText, group.name);
+            const etIdea = sent.find((m) => m.options.to === recipientEt.email && m.options.notificationText.includes('ideekorjesse'));
+            assert.isOk(etIdea);
+            assert.include(etIdea.options.notificationText, 'uue idee');
+            assert.notInclude(etIdea.options.notificationText, 'uue teema');
+            const etComment = sent.find((m) => m.options.to === recipientEt.email && m.options.notificationText.includes('vastust'));
+            assert.isOk(etComment);
+            assert.include(etComment.options.notificationText, 'Kasutaja');
+            assert.notInclude(etComment.options.notificationText, 'User ');
+        });
+    });
 });

@@ -142,7 +142,10 @@ module.exports = function (app) {
         try {
             const topicId = req.params.topicId;
             const rev = req.body.rev;
-            const result = await cosEtherpad.restoreRevision(topicId, rev);
+            if (rev === undefined || rev === null || rev === '' || !Number.isInteger(Number(rev)) || Number(rev) < 0) {
+                return res.badRequest('Invalid revision');
+            }
+            const result = await cosEtherpad.restoreRevision(topicId, Number(rev));
             return res.ok(result);
         } catch (err) {
             return next(err);

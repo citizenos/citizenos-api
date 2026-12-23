@@ -95,7 +95,11 @@ function ExpressRateLimitInput(app) {
                 .then(() => {
                     return (next());
                 })
-                .catch(() => {
+                .catch((rejRes) => {
+                    if (rejRes instanceof Error) {
+                        logger.error('express-rate-limit-input', 'Rate limiter backend error, failing open:', rejRes.message);
+                        return next();
+                    }
                     const safeKey = util.maskLogData(key);
                     logger.warn('express-rate-limit-input', 'RATE LIMIT HIT!', `Key: ${safeKey} - Conf: windowMs=${windowMs}, max=${max}.`);
                     res.status(429).json({

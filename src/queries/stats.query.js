@@ -21,8 +21,14 @@ module.exports = function createStatsQuery (app) {
                 SELECT COUNT(*) FROM "VoteLists"
             ) AS "votesCast",
             (
-                SELECT COUNT(*) FROM "Ideas"
+                SELECT COUNT(*) FROM "Ideas" WHERE "deletedAt" IS NULL AND status = 'published'
             ) AS "ideasProposed",
+            (
+                SELECT COUNT(*)
+                FROM "IdeaComments" ic
+                JOIN "Comments" c ON c.id = ic."commentId"
+                WHERE c."deletedAt" IS NULL
+            ) AS "ideaRepliesCreated",
             (
                 SELECT COUNT(*) FROM "Groups"
             ) AS "groupsCreated",

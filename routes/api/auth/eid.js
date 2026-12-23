@@ -19,6 +19,12 @@ module.exports = function (app) {
         setAuthCookie
     } = authService;
 
+    const resolveEidErrorStatus = (err) => {
+        const raw = err?.code ?? err?.response?.status ?? err?.status;
+        const status = Number(raw);
+        return Number.isInteger(status) ? status : null;
+    };
+
     app.post('/api/auth/smartid/init', rateLimiter(50), async function (req, res, next) {
         if (!smartId) {
             return res.notImplemented('Smart-ID authentication is not configured');
@@ -44,13 +50,15 @@ module.exports = function (app) {
                 token: token
             }, 1);
         } catch (e) {
-            if (e.code === 404) {
+            const status = resolveEidErrorStatus(e);
+            if (status === 404) {
                 return res.notFound();
             }
-            if (e.code === 400) {
-                return res.badRequest();
-            } else if (e.code > 400 && e.code < 500) {
-                logger.error('Smart-ID authentication failed', e.code, e.message);
+            if (status === 400) {
+                return res.badRequest(e.message);
+            }
+            if (status !== null && status > 400 && status < 500) {
+                logger.error('Smart-ID authentication failed', status, e.message);
                 return res.badRequest(e.message);
             }
 
@@ -84,6 +92,11 @@ module.exports = function (app) {
             let message;
             switch (error.message) {
                 case 'USER_REFUSED':
+                case 'USER_REFUSED_DISPLAYTEXTANDPIN':
+                case 'USER_REFUSED_VC_CHOICE':
+                case 'USER_REFUSED_CONFIRMATIONMESSAGE':
+                case 'USER_REFUSED_CONFIRMATIONMESSAGE_WITH_SHORT_TEXT':
+                case 'USER_REFUSED_CERT_CHOICE':
                     errorCode = 10;
                     message = 'User refused';
                     break;
@@ -91,9 +104,20 @@ module.exports = function (app) {
                     errorCode = 11;
                     message = 'The transaction has expired';
                     break;
+                case 'WRONG_VC':
+                case 'DOCUMENT_UNUSABLE':
+                case 'REQUIRED_INTERACTION_NOT_SUPPORTED_BY_APP':
+                    return res.badRequest(error.message);
             }
-            if (error && error.name === 'ValidationError' || errorCode) {
+            if ((error && error.name === 'ValidationError') || errorCode) {
                 return res.badRequest(message || error.message, errorCode);
+            }
+            const status = resolveEidErrorStatus(error);
+            if (status === 404) {
+                return res.notFound();
+            }
+            if (status !== null && status >= 400 && status < 500) {
+                return res.badRequest(error.message);
             }
             return next(error);
         }
@@ -195,11 +219,12 @@ module.exports = function (app) {
             }, 1);
         } catch (e) {
             logger.error(e);
-            if (e.code === 400) {
-                return res.badRequest(e.message);
-            }
-            if (e.code === 404) {
+            const status = resolveEidErrorStatus(e);
+            if (status === 404) {
                 return res.notFound();
+            }
+            if (status !== null && status >= 400 && status < 500) {
+                return res.badRequest(e.message);
             }
 
             return next(e);
@@ -263,8 +288,15 @@ module.exports = function (app) {
                     message = 'SIM application error.';
                     break;
             }
-            if (error && error.name === 'ValidationError' || errorCode) {
+            if ((error && error.name === 'ValidationError') || errorCode) {
                 return res.badRequest(message || error.message, errorCode);
+            }
+            const status = resolveEidErrorStatus(error);
+            if (status === 404) {
+                return res.notFound();
+            }
+            if (status !== null && status >= 400 && status < 500) {
+                return res.badRequest(error.message);
             }
             return next(error);
         }

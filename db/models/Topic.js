@@ -62,7 +62,7 @@ module.exports = function (sequelize, DataTypes) {
     }
 
     if (!parseInt(INTRO_LENGTH_MAX, 10) || INTRO_LENGTH_MAX > 500) {
-        TITLE_LENGTH_MAX = 500;
+        INTRO_LENGTH_MAX = 500;
     }
     const HASHTAG_BYTES_LENGTH_MAX = 59; //Maximum bytelenght of twitter hashtag in search API.
 
@@ -181,9 +181,13 @@ module.exports = function (sequelize, DataTypes) {
                 allowNull: true,
                 comment: 'Deadline for the Topic. If NULL then no deadline at all.',
                 validate: {
-                    isAfter: {
-                        args: [new Date().toString()],
-                        msg: 'Topic deadline must be in the future.'
+                    isFutureEndsAt(value) {
+                        if (value === null || value === undefined) return;
+                        if (!this.isNewRecord && !this.changed('endsAt')) return;
+                        const parsed = new Date(value);
+                        if (Number.isNaN(parsed.getTime()) || parsed <= new Date()) {
+                            throw new Error('Topic deadline must be in the future.');
+                        }
                     }
                 }
             },

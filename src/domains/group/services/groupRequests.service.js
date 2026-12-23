@@ -46,8 +46,12 @@ module.exports = function createGroupRequestsService (app) {
                 id: groupId
             }
         });
+        if (!group) {
+            throw DomainError.notFound('Group not found');
+        }
 
         let createdRequests = [];
+        const requestsToEmail = [];
         const accessService = getAccessService();
 
         await db.transaction(async (t) => {
@@ -58,7 +62,8 @@ module.exports = function createGroupRequestsService (app) {
                         where: {
                             topicId: request.topicId,
                             groupId: groupId
-                        }
+                        },
+                        transaction: t
                     });
                     if (!topicMember) {
                         const data = {
@@ -86,8 +91,8 @@ module.exports = function createGroupRequestsService (app) {
                         if (existing) {
                             data.id = existing.id;
                         }
-                        const newRequest = await Request.upsert(data);
-                        const topic = await Topic.findOne({ where: { id: request.topicId } });
+                        const newRequest = await Request.upsert(data, { transaction: t });
+                        const topic = await Topic.findOne({ where: { id: request.topicId }, transaction: t });
                         await cosActivities.offerActivity(
                             topic,
                             group,
@@ -100,7 +105,7 @@ module.exports = function createGroupRequestsService (app) {
                             t
                         );
 
-                        await emailLib.sendRequestAddTopicGroup(newRequest[0]);
+                        requestsToEmail.push(newRequest[0]);
                         const resObject = newRequest[0].toJSON();
                         resObject.topic = {
                             id: topic.id,
@@ -116,6 +121,14 @@ module.exports = function createGroupRequestsService (app) {
             createdRequests = await Promise.all(createRequestPromises);
             createdRequests = createdRequests.filter((res) => !!res);
         });
+
+        for (const reqItem of requestsToEmail) {
+            try {
+                await emailLib.sendRequestAddTopicGroup(reqItem);
+            } catch (emailErr) {
+                app.get('logger')?.error('Failed to send request add topic group email:', emailErr);
+            }
+        }
 
         if (!createdRequests.length) {
             throw DomainError.badRequest('No requests were created. Possibly because no valid topicId-s were provided.', 1);
@@ -281,11 +294,27 @@ module.exports = function createGroupRequestsService (app) {
                     attributes: ['id', 'title']
                 });
 
-                await TopicMemberGroup.create({
-                    groupId: request.groupId,
-                    topicId: request.topicId,
-                    level: request.level
-                }, { transaction: t });
+                const existingMember = await TopicMemberGroup.findOne({
+                    where: {
+                        groupId: request.groupId,
+                        topicId: request.topicId
+                    },
+                    paranoid: false,
+                    transaction: t
+                });
+                if (existingMember) {
+                    if (existingMember.deletedAt) {
+                        await existingMember.restore({ transaction: t });
+                    }
+                    existingMember.level = request.level;
+                    await existingMember.save({ transaction: t });
+                } else {
+                    await TopicMemberGroup.create({
+                        groupId: request.groupId,
+                        topicId: request.topicId,
+                        level: request.level
+                    }, { transaction: t });
+                }
 
                 request.acceptedAt = new Date();
                 await request.save({

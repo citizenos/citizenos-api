@@ -328,10 +328,10 @@ module.exports = function (app) {
                 || [Topic.STATUSES.inProgress, Topic.STATUSES.draft, Topic.STATUSES.ideation].includes(topic.status)
                 || (!_hasVisibleHtmlContent(previousDescription) && _hasVisibleHtmlContent(html));
 
-            if (shouldPersist) {
+            if (shouldPersist && html !== previousDescription) {
                 await topic.update(
                     { description: html },
-                    { transaction: t }
+                    { transaction: t, silent: !actor }
                 );
             }
             return topic;
