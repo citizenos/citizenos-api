@@ -51,6 +51,28 @@ module.exports = function (app) {
         }
     };
 
+    const pipeDownloadStream = function (req, res, stream) {
+        const onResClose = () => {
+            if (!res.writableEnded && typeof stream.destroy === 'function') {
+                stream.destroy();
+            }
+        };
+        res.on('close', onResClose);
+
+        stream.on('error', (streamErr) => {
+            logger.error('Download stream error', req.method, req.path, streamErr);
+            res.removeListener('close', onResClose);
+            if (!res.headersSent) {
+                return res.status(500).end();
+            }
+            if (!res.writableEnded) {
+                res.destroy(streamErr);
+            }
+        });
+
+        return stream.pipe(res);
+    };
+
     const handleDownloadBdocFinal = async function (req, res, next) {
         try {
             const { stream, filename, contentType } = await voteService.topicDownloadBdocFinal({
@@ -65,7 +87,7 @@ module.exports = function (app) {
             res.set('Content-disposition', `attachment; filename=${filename}`);
             res.set('Content-type', contentType);
 
-            return stream.pipe(res);
+            return pipeDownloadStream(req, res, stream);
         } catch (err) {
             return next(err);
         }
@@ -81,7 +103,7 @@ module.exports = function (app) {
             res.set('Content-disposition', `attachment; filename=${filename}`);
             res.set('Content-type', contentType);
 
-            return stream.pipe(res);
+            return pipeDownloadStream(req, res, stream);
         } catch (err) {
             return next(err);
         }

@@ -6,6 +6,9 @@ const path = require('path');
 const { Readable } = require('stream');
 const fsExtra = require('fs-extra');
 const { assert } = require('chai');
+const request = require('supertest');
+const uuid = require('uuid');
+const AdmZip = require('adm-zip');
 
 const app = require('../../app');
 const createObjectStorage = require('../../src/shared/storage/objectStorage');
@@ -472,5 +475,219 @@ suite('Votes domain module, subscribers & shared objectStorage (Phase 3.4)', fun
         assert.isFunction(cosSignature.createVoteFiles);
         assert.isFunction(cosSignature.deleteFinalBdoc);
         assert.isFunction(topicFacade.getVotingSnapshot);
+    });
+
+    const readStreamToBuffer = (stream) => new Promise((resolve, reject) => {
+        const chunks = [];
+        stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        stream.on('error', reject);
+        stream.on('end', () => resolve(Buffer.concat(chunks)));
+    });
+
+    const binaryParser = (res, cb) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+    };
+
+    const createSoftVoteFixture = async () => {
+        const models = app.get('models');
+        const voteService = app.get('voteService');
+        const id = uuid.v4();
+        const user = await models.User.create({
+            id,
+            name: 'Zip Regression User',
+            email: `zipreg_${id}@test.local`,
+            password: 'Password123!',
+            emailIsVerified: true,
+            source: models.User.SOURCES.citizenos
+        });
+        const topic = await models.Topic.create({
+            title: 'Zip Regression Topic',
+            description: '<p>Test vote description</p>',
+            creatorId: user.id,
+            visibility: models.Topic.VISIBILITY.private,
+            status: models.Topic.STATUSES.inProgress,
+            padUrl: 'https://pad.test/p/' + uuid.v4()
+        });
+        await models.TopicMemberUser.create({
+            topicId: topic.id,
+            userId: user.id,
+            level: models.TopicMemberUser.LEVELS.admin
+        });
+        const vote = await voteService.createTopicVote(
+            topic.id,
+            user.id,
+            { authType: models.Vote.AUTH_TYPES.soft, type: models.Vote.TYPES.regular, minChoices: 1, maxChoices: 1 },
+            [{ value: 'Yes' }, { value: 'No' }],
+            { ip: '127.0.0.1', method: 'POST', path: '/votes' }
+        );
+        const options = await models.VoteOption.findAll({ where: { voteId: vote.id } });
+        await voteService.handleTopicVoteSoft(vote, {
+            topicId: topic.id,
+            userId: user.id,
+            options: [{ optionId: options[0].id }],
+            activityContext: { ip: '127.0.0.1', method: 'POST', path: '/vote' }
+        });
+        await topic.update({ status: models.Topic.STATUSES.followUp });
+        const voteInfo = await voteService.readTopicVote(topic.id, vote.id, user.id, {
+            status: models.Topic.STATUSES.followUp,
+            permissions: { level: models.TopicMemberUser.LEVELS.admin }
+        });
+        const parsed = new URL(voteInfo.dataValues.downloads.zipFinal);
+        return { pathAndQuery: parsed.pathname + parsed.search };
+    };
+
+    test('objectStorage S3 maps AccessDenied for missing s3:ListBucket to null but rethrows s3:GetObject AccessDenied', async function () {
+        const listBucketErr = new Error(
+            'User: arn:aws:iam::123:user/api is not authorized to perform: s3:ListBucket on resource: "arn:aws:s3:::bucket" because no identity-based policy allows the s3:ListBucket action'
+        );
+        listBucketErr.name = 'AccessDenied';
+        listBucketErr.Code = 'AccessDenied';
+        listBucketErr.$metadata = { httpStatusCode: 403 };
+
+        const getObjectErr = new Error(
+            'User: arn:aws:iam::123:user/api is not authorized to perform: s3:GetObject on resource: "arn:aws:s3:::bucket/votes/t/v/final.zip"'
+        );
+        getObjectErr.name = 'AccessDenied';
+        getObjectErr.Code = 'AccessDenied';
+        getObjectErr.$metadata = { httpStatusCode: 403 };
+
+        let errToThrow = listBucketErr;
+        const fakeS3Client = {
+            send: async () => {
+                throw errToThrow;
+            }
+        };
+
+        const storage = createObjectStorage(
+            { get: () => ({}) },
+            { backend: 's3', bucket: 'test-bucket', s3Client: fakeS3Client }
+        );
+
+        assert.isNull(await storage.getReadStream('votes/t/v/final.zip'));
+
+        errToThrow = getObjectErr;
+        let caught = null;
+        try {
+            await storage.getReadStream('votes/t/v/final.zip');
+        } catch (err) {
+            caught = err;
+        }
+        assert.strictEqual(caught, getObjectErr);
+    });
+
+    test('GET downloads/zip/final succeeds when S3 lacks s3:ListBucket (cache miss -> put -> cache hit)', async function () {
+        const originalObjectStorage = app.get('objectStorage');
+        const objects = new Map();
+        let putCount = 0;
+
+        const fakeS3Client = {
+            send: async (cmd) => {
+                const name = cmd.constructor.name;
+                const input = cmd.input;
+                if (name === 'GetObjectCommand') {
+                    if (!objects.has(input.Key)) {
+                        const err = new Error(
+                            'User: arn:aws:iam::123:user/api is not authorized to perform: s3:ListBucket on resource: "arn:aws:s3:::test-bucket" because no identity-based policy allows the s3:ListBucket action'
+                        );
+                        err.name = 'AccessDenied';
+                        err.Code = 'AccessDenied';
+                        err.$metadata = { httpStatusCode: 403 };
+                        throw err;
+                    }
+                    return { Body: Readable.from([objects.get(input.Key)]) };
+                }
+                if (name === 'PutObjectCommand') {
+                    putCount += 1;
+                    const data = await readStreamToBuffer(input.Body);
+                    objects.set(input.Key, data);
+                    return {};
+                }
+                if (name === 'DeleteObjectCommand') {
+                    objects.delete(input.Key);
+                    return {};
+                }
+                throw new Error(`Unexpected S3 command: ${name}`);
+            }
+        };
+
+        const s3Storage = createObjectStorage(
+            { get: () => ({}) },
+            { backend: 's3', bucket: 'test-bucket', s3Client: fakeS3Client }
+        );
+
+        app.set('objectStorage', s3Storage);
+        try {
+            const { pathAndQuery } = await createSoftVoteFixture();
+
+            const res1 = await request(app).get(pathAndQuery).buffer(true).parse(binaryParser);
+            assert.equal(res1.status, 200);
+            assert.include(res1.headers['content-type'], 'application/zip');
+            assert.equal(putCount, 1);
+
+            const zip1 = new AdmZip(res1.body);
+            const entries1 = zip1.getEntries().map((e) => e.entryName);
+            assert.include(entries1, 'votes.csv');
+            assert.include(entries1, 'graph.html');
+
+            const res2 = await request(app).get(pathAndQuery).buffer(true).parse(binaryParser);
+            assert.equal(res2.status, 200);
+            assert.include(res2.headers['content-type'], 'application/zip');
+            assert.equal(putCount, 1);
+
+            const zip2 = new AdmZip(res2.body);
+            const entries2 = zip2.getEntries().map((e) => e.entryName);
+            assert.include(entries2, 'votes.csv');
+            assert.include(entries2, 'graph.html');
+        } finally {
+            app.set('objectStorage', originalObjectStorage);
+        }
+    });
+
+    test('GET downloads/zip/final degrades gracefully when S3 denies both GetObject and PutObject', async function () {
+        const originalObjectStorage = app.get('objectStorage');
+
+        const fakeS3Client = {
+            send: async (cmd) => {
+                const name = cmd.constructor.name;
+                if (name === 'GetObjectCommand') {
+                    const err = new Error('Access Denied for s3:GetObject');
+                    err.name = 'AccessDenied';
+                    err.Code = 'AccessDenied';
+                    err.$metadata = { httpStatusCode: 403 };
+                    throw err;
+                }
+                if (name === 'PutObjectCommand') {
+                    const err = new Error('Access Denied for s3:PutObject');
+                    err.name = 'AccessDenied';
+                    err.Code = 'AccessDenied';
+                    err.$metadata = { httpStatusCode: 403 };
+                    throw err;
+                }
+                throw new Error(`Unexpected S3 command: ${name}`);
+            }
+        };
+
+        const denyingS3Storage = createObjectStorage(
+            { get: () => ({}) },
+            { backend: 's3', bucket: 'test-bucket', s3Client: fakeS3Client }
+        );
+
+        app.set('objectStorage', denyingS3Storage);
+        try {
+            const { pathAndQuery } = await createSoftVoteFixture();
+
+            const res = await request(app).get(pathAndQuery).buffer(true).parse(binaryParser);
+            assert.equal(res.status, 200);
+            assert.include(res.headers['content-type'], 'application/zip');
+
+            const zip = new AdmZip(res.body);
+            const entries = zip.getEntries().map((e) => e.entryName);
+            assert.include(entries, 'votes.csv');
+            assert.include(entries, 'graph.html');
+        } finally {
+            app.set('objectStorage', originalObjectStorage);
+        }
     });
 });

@@ -1413,7 +1413,12 @@ module.exports = function (app) {
             force: true
         });
 
-        const cachedStream = await objectStorage.getReadStream(storageKey);
+        let cachedStream = null;
+        try {
+            cachedStream = await objectStorage.getReadStream(storageKey);
+        } catch (cacheReadErr) {
+            logger.warn('_generateFinalContainer', 'Cache lookup failed, regenerating final container', storageKey, cacheReadErr.message);
+        }
         if (cachedStream) {
             logger.info('_generateFinalContainer', 'Cache hit for final BDOC file', storageKey);
             return cachedStream;
@@ -1548,16 +1553,30 @@ module.exports = function (app) {
                 logger.debug('_generateFinalContainer', 'Not wrapping final BDOC', finalContainerPath);
             }
 
-            await objectStorage.putFile(storageKey, docPath, { contentType });
+            try {
+                await objectStorage.putFile(storageKey, docPath, { contentType });
+                logger.debug('_generateFinalContainer', 'Final BDOC cached successfully', storageKey);
+            } catch (cacheWriteErr) {
+                logger.warn('_generateFinalContainer', 'Failed to cache final container, streaming directly from temp file', storageKey, cacheWriteErr.message);
+            }
 
             logger.debug('_generateFinalContainer', 'Final BDOC generated successfully', storageKey);
 
-            return await objectStorage.getReadStream(storageKey);
+            const readStream = fs.createReadStream(docPath);
+            let tempCleaned = false;
+            const cleanupTempDir = () => {
+                if (tempCleaned) return;
+                tempCleaned = true;
+                fsExtra.remove(tempDir).catch(() => {});
+            };
+            readStream.once('close', cleanupTempDir);
+            readStream.once('error', cleanupTempDir);
+
+            return readStream;
         } catch (err) {
             logger.error('Failed to generate final BDOC', err);
-            throw err;
-        } finally {
             await fsExtra.remove(tempDir).catch(() => {});
+            throw err;
         }
     };
 
@@ -1606,6 +1625,7 @@ module.exports = function (app) {
         const keys = [
             _getFinalContainerKey(topicId, voteId, 'final.bdoc'),
             _getFinalContainerKey(topicId, voteId, 'final.7z'),
+            _getFinalContainerKey(topicId, voteId, 'final.zip'),
             _getFinalContainerKey(topicId, voteId, 'final.bdoc', ['csv']),
             _getFinalContainerKey(topicId, voteId, 'final.7z', ['csv'])
         ];
