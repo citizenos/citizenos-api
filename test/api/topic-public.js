@@ -24,9 +24,13 @@ const uuid = app.get('uuid');
 const shared = require('../utils/shared');
 const userLib = require('./lib/user')(app);
 const memberLib = require('./lib/members')(app);
+const discussionLib = require('./discussion');
+const ideationLib = require('./ideation');
 const Topic = models.Topic;
 const TopicMemberUser = models.TopicMemberUser;
 const Vote = models.Vote;
+const Comment = models.Comment;
+const Idea = models.Idea;
 
 const topicHelper = require('./lib/topicHelper');
 const {
@@ -58,6 +62,7 @@ const {
     topicVoteCreate,
     topicVoteRead,
     topicVoteReadUnauth,
+    topicVoteVote,
     topicsListUnauth
 } = topicHelper;
 
@@ -576,6 +581,72 @@ if (_isMainTestFile) suite('Topics', function () {
                         assert.deepEqual(vote, voteRead);
                     }
                 });
+            });
+
+            test('Success - phase counters accurate with comma-separated include=vote,event', async function () {
+                const voter1Agent = request.agent(app);
+                const voter2Agent = request.agent(app);
+                const voter1 = await userLib.createUserAndLogin(voter1Agent, null, null, null);
+                const voter2 = await userLib.createUserAndLogin(voter2Agent, null, null, null);
+
+                // 1. inProgress topic with 2 discussion comments and stale DB commentCount=0
+                const discTopic = (await topicCreate(creatorAgent, creator.id, null, Topic.STATUSES.ideation, null, Topic.VISIBILITY.public)).body.data;
+                await Topic.update({ title: 'Counter Disc Public' }, { where: { id: discTopic.id } });
+                const discussion = (await discussionLib.discussionCreate(creatorAgent, creator.id, discTopic.id, 'Question?')).body.data;
+                await topicUpdateStatus(creatorAgent, creator.id, discTopic.id, Topic.STATUSES.inProgress);
+                await discussionLib.topicCommentCreate(creatorAgent, creator.id, discTopic.id, discussion.id, null, null, Comment.TYPES.pro, 'S1', 'T1');
+                await discussionLib.topicCommentCreate(creatorAgent, creator.id, discTopic.id, discussion.id, null, null, Comment.TYPES.con, 'S2', 'T2');
+                await Topic.update({ commentCount: 0 }, { where: { id: discTopic.id } });
+
+                // 2. ideation topic with 2 published, 1 draft, 1 soft-deleted idea
+                const ideaTopic = (await topicCreate(creatorAgent, creator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
+                await Topic.update({ title: 'Counter Idea Public' }, { where: { id: ideaTopic.id } });
+                const ideation = (await ideationLib.ideationCreate(creatorAgent, creator.id, ideaTopic.id, 'Ideas?')).body.data;
+                await topicUpdateStatus(creatorAgent, creator.id, ideaTopic.id, Topic.STATUSES.ideation);
+                await Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Pub 1', description: 'D1', status: 'published' });
+                await Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Pub 2', description: 'D2', status: 'published' });
+                await Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Draft 1', description: 'D3', status: 'draft' });
+                const deletedIdea = await Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Del 1', description: 'D4', status: 'published' });
+                await deletedIdea.destroy();
+
+                // 3. voting topics with 2, 1, and 0 voters respectively
+                const makeVotingTopic = async (title) => {
+                    const t = (await topicCreate(creatorAgent, creator.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                    await Topic.update({ title }, { where: { id: t.id } });
+                    const v = (await topicVoteCreate(creatorAgent, creator.id, t.id, options, 1, 1, false, null, null, Vote.TYPES.regular, Vote.AUTH_TYPES.soft)).body.data;
+                    await topicUpdateStatus(creatorAgent, creator.id, t.id, Topic.STATUSES.voting);
+                    return { topic: t, vote: v };
+                };
+                const vote2 = await makeVotingTopic('Counter Vote2 Public');
+                const vote1 = await makeVotingTopic('Counter Vote1 Public');
+                const vote0 = await makeVotingTopic('Counter Vote0 Public');
+                await topicVoteVote(voter1Agent, voter1.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[0].id }]);
+                await topicVoteVote(voter2Agent, voter2.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[1].id }]);
+                await topicVoteVote(voter1Agent, voter1.id, vote1.topic.id, vote1.vote.id, [{ optionId: vote1.vote.options.rows[0].id }]);
+
+                // 4. followUp topic with 2 active events and 1 deleted event
+                const followTopic = (await topicCreate(creatorAgent, creator.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                await Topic.update({ title: 'Counter Follow Public' }, { where: { id: followTopic.id } });
+                await topicUpdateStatus(creatorAgent, creator.id, followTopic.id, Topic.STATUSES.followUp);
+                await topicEventCreate(creatorAgent, creator.id, followTopic.id, 'Event 1', 'Body 1');
+                await topicEventCreate(creatorAgent, creator.id, followTopic.id, 'Event 2', 'Body 2');
+                const evToDel = (await topicEventCreate(creatorAgent, creator.id, followTopic.id, 'Event 3', 'Body 3')).body.data;
+                await topicEventDelete(creatorAgent, creator.id, followTopic.id, evToDel.id);
+
+                const res = await topicsListUnauth(userAgent, null, null, 200, 0, null, null, 'vote,event');
+                const byId = new Map(res.body.data.rows.map((r) => [r.id, r]));
+
+                assert.strictEqual(byId.get(discTopic.id).comments.count, 2);
+                assert.strictEqual(byId.get(ideaTopic.id).ideation.ideas.count, 2);
+                assert.strictEqual(byId.get(vote2.topic.id).vote.votersCount, 2);
+                assert.strictEqual(byId.get(vote1.topic.id).vote.votersCount, 1);
+                assert.strictEqual(byId.get(vote0.topic.id).vote.votersCount, 0);
+                assert.strictEqual(byId.get(followTopic.id).events.count, 2);
+
+                // Without include=event, events property must remain omitted
+                const resNoInc = await topicsListUnauth(userAgent, null, null, 200, 0, null, null, null);
+                const followNoInc = resNoInc.body.data.rows.find((r) => r.id === followTopic.id);
+                assert.notProperty(followNoInc, 'events');
             });
 
         });
