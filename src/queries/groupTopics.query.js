@@ -21,6 +21,35 @@ module.exports = function createGroupTopicsQuery (app) {
     const Group = models.Group;
     const TopicMemberGroup = models.TopicMemberGroup;
 
+    const normalizeInclude = (include) => {
+        if (!include) return [];
+        const raw = Array.isArray(include) ? include : [include];
+        return raw
+            .flatMap((entry) => (typeof entry === 'string' ? entry.split(',') : []))
+            .map((entry) => entry.trim())
+            .filter(Boolean);
+    };
+
+    const getDiscussionCommentCountsByTopicIds = async (topicIds) => {
+        const uniqueTopicIds = [...new Set((topicIds || []).filter(Boolean))];
+        if (!uniqueTopicIds.length) {
+            return new Map();
+        }
+        const rows = await db.query(
+            `SELECT td."topicId", COUNT(dc."commentId")::integer AS "count"
+             FROM "TopicDiscussions" td
+             JOIN "DiscussionComments" dc ON dc."discussionId" = td."discussionId"
+             WHERE td."topicId" IN (:topicIds)
+             GROUP BY td."topicId"`,
+            {
+                replacements: { topicIds: uniqueTopicIds },
+                type: db.QueryTypes.SELECT,
+                raw: true
+            }
+        );
+        return new Map(rows.map((r) => [r.topicId, parseInt(r.count, 10) || 0]));
+    };
+
     const listGroupMemberTopics = async function ({ groupId, userId = null, visibility, query = {} }) {
         const limitDefault = 8;
         const limitMax = 100;
@@ -44,7 +73,6 @@ module.exports = function createGroupTopicsQuery (app) {
         let where = '';
         let join = '';
         let returncolumns = '';
-        let voteResults = false;
         if (search) {
             where = ' AND t.title ILIKE :search ';
         }
@@ -105,54 +133,48 @@ module.exports = function createGroupTopicsQuery (app) {
             }
         }
 
-        let include = query.include;
-        if (!Array.isArray(include)) {
-            include = [include];
-        }
-        if (include) {
-            if (include.indexOf('vote') > -1) {
-                returncolumns += `
-                , (
-                    SELECT to_json(
-                        array (
-                            SELECT concat(id, ':', value)
-                            FROM   "VoteOptions"
-                            WHERE  "deletedAt" IS NULL
-                            AND    "voteId" = tv."voteId"
-                        )
+        const include = normalizeInclude(query.include);
+        if (include.indexOf('vote') > -1) {
+            returncolumns += `
+            , (
+                SELECT to_json(
+                    array (
+                        SELECT concat(id, ':', value)
+                        FROM   "VoteOptions"
+                        WHERE  "deletedAt" IS NULL
+                        AND    "voteId" = tv."voteId"
                     )
-                ) as "vote.options"
-                , tv."voteId" as "vote.id"
-                , tv."authType" as "vote.authType"
-                , tv."createdAt" as "vote.createdAt"
-                , tv."delegationIsAllowed" as "vote.delegationIsAllowed"
-                , tv."description" as "vote.description"
-                , tv."endsAt" as "vote.endsAt"
-                , tv."maxChoices" as "vote.maxChoices"
-                , tv."minChoices" as "vote.minChoices"
-                , tv."type" as "vote.type"
-                `;
-                groupBy += 'tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."maxChoices", tv."minChoices", tv."type", ';
-                voteResults = getVotesFacade().getAllVotesResults();
-            } else {
-                returncolumns += ', tv."voteId"';
-            }
+                )
+            ) as "vote.options"
+            , tv."voteId" as "vote.id"
+            , tv."authType" as "vote.authType"
+            , tv."createdAt" as "vote.createdAt"
+            , tv."delegationIsAllowed" as "vote.delegationIsAllowed"
+            , tv."description" as "vote.description"
+            , tv."endsAt" as "vote.endsAt"
+            , tv."maxChoices" as "vote.maxChoices"
+            , tv."minChoices" as "vote.minChoices"
+            , tv."type" as "vote.type"
+            `;
+            groupBy += 'tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."maxChoices", tv."minChoices", tv."type", ';
+        } else {
+            returncolumns += ', tv."voteId"';
+        }
 
-            if (include.indexOf('event') > -1) {
-                join += `LEFT JOIN (
-                            SELECT
-                                COUNT(events.id) as count,
-                                events."topicId"
-                            FROM "TopicEvents" events
-                            WHERE events."deletedAt" IS NULL
-                            GROUP BY events."topicId"
-                        ) AS te ON te."topicId" = t.id
-                `;
-                returncolumns += `
-                , COALESCE(te.count, 0) AS "events.count"
-                `;
-                groupBy += 'te."count", ';
-            }
+        if (include.indexOf('event') > -1) {
+            join += `LEFT JOIN (
+                        SELECT
+                            COUNT(events.id) as count,
+                            events."topicId"
+                        FROM "TopicEvents" events
+                        WHERE events."deletedAt" IS NULL
+                        GROUP BY events."topicId"
+                    ) AS te ON te."topicId" = t.id
+            `;
+            returncolumns += `
+            , COALESCE(te.count, 0)::integer AS "events.count"
+            `;
+            groupBy += 'te."count", ';
         }
 
         let resolvedVisibility = visibility;
@@ -263,7 +285,7 @@ module.exports = function createGroupTopicsQuery (app) {
             LEFT JOIN "TopicFavourites" tf ON tf."topicId" = t.id AND tf."userId" = :userId `;
             groupBy += 'lvl."permission.level", lvl."permission.levelGroup", tf."topicId", ';
         }
-        const topicsquery = db
+        const topics = await db
             .query(
                 `SELECT
                         t.id,
@@ -294,10 +316,9 @@ module.exports = function createGroupTopicsQuery (app) {
                         u."imageUrl" as "creator.imageUrl",
                         muc.count as "members.users.count",
                         COALESCE(mgc.count, 0) as "members.groups.count",
-                        COALESCE(tc.count, 0) AS "comments.count",
                         ti."ideationId" as "ideationId",
                         ti."ideationId" as "ideation.id",
-                        ti."ideaCount" as "ideation.ideas.count",
+                        ti."ideaCount"::integer as "ideation.ideas.count",
                         count(*) OVER()::integer AS "countTotal"
                         ${returncolumns}
                     FROM "TopicMemberGroups" gt
@@ -360,7 +381,7 @@ module.exports = function createGroupTopicsQuery (app) {
                                 i."createdAt",
                                 i."deadline",
                                 i."creatorId",
-                                COALESCE(id."ideaCount", 0) as "ideaCount"
+                                COALESCE(id."ideaCount", 0)::integer as "ideaCount"
                             FROM "TopicIdeations" ti INNER JOIN
                                 (
                                     SELECT
@@ -373,25 +394,18 @@ module.exports = function createGroupTopicsQuery (app) {
                                     ON i.id = ti."ideationId"
                             LEFT JOIN (
                                 SELECT "ideationId",
-                                COUNT("ideationId") as "ideaCount"
+                                COUNT("ideationId")::integer as "ideaCount"
                                 FROM "Ideas"
+                                WHERE "deletedAt" IS NULL AND status = 'published'
                                 GROUP BY "ideationId"
                             ) id ON ti."ideationId" = id."ideationId"
                         ) AS ti ON (ti."topicId" = t.id)
-                        LEFT JOIN (
-                            SELECT
-                                "topicId",
-                                COUNT(*) AS count
-                            FROM "DiscussionComments" dc
-                                JOIN "TopicDiscussions" td ON td."discussionId" = dc."discussionId"
-                            GROUP BY "topicId"
-                        ) AS tc ON (tc."topicId" = t.id)
                         ${join}
                     WHERE gt."groupId" = :groupId
                         AND gt."deletedAt" IS NULL
                         AND t."deletedAt" IS NULL
                         ${where}
-                    GROUP BY t.id, u.id, tv."voteId", ${groupBy} muc.count, ti."ideationId", ti."ideaCount", mgc.count, tc.count
+                    GROUP BY t.id, u.id, tv."voteId", ${groupBy} muc.count, ti."ideationId", ti."ideaCount", mgc.count
                     ${sortSql}
                     LIMIT :limit
                     OFFSET :offset
@@ -403,17 +417,30 @@ module.exports = function createGroupTopicsQuery (app) {
                     nest: true
                 }
             );
-        let topics;
-        [topics, voteResults] = await Promise.all([topicsquery, voteResults]);
         let countTotal = 0;
         if (topics && topics.length) {
+            const topicIds = topics.map((t) => t.id);
+            const voteIds = include.indexOf('vote') > -1
+                ? topics.map((t) => t.vote?.id).filter(Boolean)
+                : [];
+            const [commentCountsByTopicId, voteResultsByVoteId] = await Promise.all([
+                getDiscussionCommentCountsByTopicIds(topicIds),
+                include.indexOf('vote') > -1
+                    ? getVotesFacade().getVotesResultsByVoteIds(voteIds, userId)
+                    : Promise.resolve(new Map())
+            ]);
+
             countTotal = topics[0].countTotal;
             topics.forEach(function (topic) {
                 topic.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
 
                 delete topic.countTotal;
+                topic.comments = {
+                    count: commentCountsByTopicId.get(topic.id) ?? 0
+                };
 
-                if (include && include.indexOf('vote') > -1 && topic.vote.id) {
+                if (include.indexOf('vote') > -1 && topic.vote && topic.vote.id) {
+                    const topicVoteResults = voteResultsByVoteId.get(topic.vote.id) || [];
                     const options = [];
                     if (topic.vote.options) {
                         topic.vote.options.forEach(function (voteOption) {
@@ -421,16 +448,18 @@ module.exports = function createGroupTopicsQuery (app) {
                             const optText = voteOption.split(':');
                             o.id = optText[0];
                             o.value = optText[1];
-                            if (voteResults && voteResults.length) {
-                                const result = _.find(voteResults, { optionId: optText[0] });
+                            if (topicVoteResults.length) {
+                                const result = _.find(topicVoteResults, { optionId: optText[0] });
                                 if (result) {
                                     o.voteCount = parseInt(result.voteCount, 10);
                                 }
-                                topic.vote.votersCount = voteResults[0].votersCount;
                             }
                             options.push(o);
                         });
                     }
+                    topic.vote.votersCount = topicVoteResults.length
+                        ? parseInt(topicVoteResults[0].votersCount, 10)
+                        : 0;
                     topic.vote.options = {
                         count: options.length,
                         rows: options

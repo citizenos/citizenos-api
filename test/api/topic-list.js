@@ -19,12 +19,14 @@ const userLib = require('./lib/user')(app);
 const memberLib = require('./lib/members')(app);
 const groupLib = require('./group');
 const discussionLib = require('./discussion');
+const ideationLib = require('./ideation');
 const Moderator = models.Moderator;
 const GroupMemberUser = models.GroupMemberUser;
 const Topic = models.Topic;
 const TopicMemberUser = models.TopicMemberUser;
 const TopicMemberGroup = models.TopicMemberGroup;
 const Comment = models.Comment;
+const Idea = models.Idea;
 const Report = models.Report;
 const Vote = models.Vote;
 
@@ -814,6 +816,76 @@ if (_isMainTestFile) suite('Users', function () {
                             assert.notProperty(list2[i].vote, 'options');
                         }
                     }
+                });
+
+                test('Success - phase counters accurate and idea comments do not increment Topics.commentCount', async function () {
+                    const voter1Agent = request.agent(app);
+                    const voter2Agent = request.agent(app);
+                    const voter1 = await userLib.createUserAndLogin(voter1Agent, null, null, null);
+                    const voter2 = await userLib.createUserAndLogin(voter2Agent, null, null, null);
+
+                    // 1. inProgress topic with 2 discussion comments and stale commentCount=0
+                    const discTopic = (await topicCreate(agent, user.id, null, Topic.STATUSES.ideation, null, Topic.VISIBILITY.private)).body.data;
+                    await Topic.update({ title: 'User Counter Disc' }, { where: { id: discTopic.id } });
+                    const discussion = (await discussionLib.discussionCreate(agent, user.id, discTopic.id, 'Q?')).body.data;
+                    await topicUpdateStatus(agent, user.id, discTopic.id, Topic.STATUSES.inProgress);
+                    await discussionLib.topicCommentCreate(agent, user.id, discTopic.id, discussion.id, null, null, Comment.TYPES.pro, 'S1', 'T1');
+                    await discussionLib.topicCommentCreate(agent, user.id, discTopic.id, discussion.id, null, null, Comment.TYPES.con, 'S2', 'T2');
+                    await Topic.update({ commentCount: 0 }, { where: { id: discTopic.id } });
+
+                    // 2. ideation topic with 2 published, 1 draft, 1 soft-deleted idea + an idea comment (must NOT bump Topics.commentCount)
+                    const ideaTopic = (await topicCreate(agent, user.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.private)).body.data;
+                    await Topic.update({ title: 'User Counter Idea' }, { where: { id: ideaTopic.id } });
+                    const ideation = (await ideationLib.ideationCreate(agent, user.id, ideaTopic.id, 'Ideas?')).body.data;
+                    await topicUpdateStatus(agent, user.id, ideaTopic.id, Topic.STATUSES.ideation);
+                    const pubIdea = await Idea.create({ ideationId: ideation.id, authorId: user.id, statement: 'Pub 1', description: 'D1', status: 'published' });
+                    await Idea.create({ ideationId: ideation.id, authorId: user.id, statement: 'Pub 2', description: 'D2', status: 'published' });
+                    await Idea.create({ ideationId: ideation.id, authorId: user.id, statement: 'Draft 1', description: 'D3', status: 'draft' });
+                    const delIdea = await Idea.create({ ideationId: ideation.id, authorId: user.id, statement: 'Del 1', description: 'D4', status: 'published' });
+                    await delIdea.destroy();
+                    await agent
+                        .post(`/api/users/${user.id}/topics/${ideaTopic.id}/ideations/${ideation.id}/ideas/${pubIdea.id}/comments`)
+                        .set('Content-Type', 'application/json')
+                        .send({ type: Comment.TYPES.pro, subject: 'Idea comment', text: 'Should not increment commentCount' })
+                        .expect(201);
+                    const ideaTopicDb = await Topic.findByPk(ideaTopic.id);
+                    assert.strictEqual(ideaTopicDb.commentCount, 0);
+
+                    // 3. voting topics with 2, 1, and 0 voters
+                    const opts = [{ value: 'YES' }, { value: 'NO' }];
+                    const makeVoting = async (title) => {
+                        const t = (await topicCreate(agent, user.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                        await Topic.update({ title }, { where: { id: t.id } });
+                        const v = (await topicVoteCreate(agent, user.id, t.id, opts, 1, 1, false, null, null, Vote.TYPES.regular, Vote.AUTH_TYPES.soft)).body.data;
+                        await topicUpdateStatus(agent, user.id, t.id, Topic.STATUSES.voting);
+                        return { topic: t, vote: v };
+                    };
+                    const vote2 = await makeVoting('User Counter Vote2');
+                    const vote1 = await makeVoting('User Counter Vote1');
+                    const vote0 = await makeVoting('User Counter Vote0');
+                    await topicVoteVote(voter1Agent, voter1.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[0].id }]);
+                    await topicVoteVote(voter2Agent, voter2.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[1].id }]);
+                    await topicVoteVote(voter1Agent, voter1.id, vote1.topic.id, vote1.vote.id, [{ optionId: vote1.vote.options.rows[0].id }]);
+
+                    // 4. followUp topic with 2 active events
+                    const followTopic = (await topicCreate(agent, user.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.private)).body.data;
+                    await Topic.update({ title: 'User Counter Follow' }, { where: { id: followTopic.id } });
+                    await topicUpdateStatus(agent, user.id, followTopic.id, Topic.STATUSES.followUp);
+                    await topicEventCreate(agent, user.id, followTopic.id, 'Event 1', 'Text 1');
+                    await topicEventCreate(agent, user.id, followTopic.id, 'Event 2', 'Text 2');
+
+                    const rows = (await topicList(agent, user.id, 'vote,event', null, null, null, null, null)).body.data.rows;
+                    const byId = new Map(rows.map((r) => [r.id, r]));
+
+                    assert.strictEqual(byId.get(discTopic.id).comments.count, 2);
+                    assert.strictEqual(byId.get(ideaTopic.id).ideation.ideas.count, 2);
+                    assert.strictEqual(byId.get(ideaTopic.id).comments.count, 0);
+                    assert.strictEqual(byId.get(vote2.topic.id).vote.votersCount, 2);
+                    assert.strictEqual(byId.get(vote1.topic.id).vote.votersCount, 1);
+                    assert.strictEqual(byId.get(vote0.topic.id).vote.votersCount, 0);
+                    // Note: changing status to followUp may itself create a topic event; assert at least 2 and equals non-deleted count
+                    const activeEventsCount = await models.TopicEvent.count({ where: { topicId: followTopic.id } });
+                    assert.strictEqual(byId.get(followTopic.id).events.count, activeEventsCount);
                 });
             });
 

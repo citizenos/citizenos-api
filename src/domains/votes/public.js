@@ -10,6 +10,7 @@ module.exports = function createVotesFacade (voteService) {
     return {
         AUTH_TYPES: voteService.AUTH_TYPES,
         getVoteResults: voteService.getVoteResults,
+        getVotesResultsByVoteIds: voteService.getVotesResultsByVoteIds,
         getAllVotesResults: voteService.getAllVotesResults,
         getBdocURL: voteService.getBdocURL,
         getZipURL: voteService.getZipURL,

@@ -155,7 +155,9 @@ module.exports = function createCommentsService (app, deps = {}) {
 
                 await adapter.linkCommentToTarget(comment.id, parentRef, t);
 
-                await getTopicFacade().incrementCommentCount(topicId, t);
+                if (targetType === 'discussion') {
+                    await getTopicFacade().incrementCommentCount(topicId, t);
+                }
 
                 // Raw SQL: Complex query with aggregations/subqueries requiring raw SQL
                 const c = await db.query(

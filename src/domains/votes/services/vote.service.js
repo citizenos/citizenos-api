@@ -1460,6 +1460,17 @@ module.exports = function createVoteService (app, deps = {}) {
             );
     };
 
+    const getVotesResultsByVoteIds = async (voteIds, userId = null) => {
+        const uniqueVoteIds = [...new Set((voteIds || []).filter(Boolean))];
+        if (!uniqueVoteIds.length) {
+            return new Map();
+        }
+        const entries = await Promise.all(
+            uniqueVoteIds.map(async (voteId) => [voteId, (await getVoteResults(voteId, userId)) || []])
+        );
+        return new Map(entries);
+    };
+
     const createTopicVote = async function (topicId, userId, voteData, voteOptions, activityContext) {
         if (!voteOptions || !Array.isArray(voteOptions) || voteOptions.length < 2) {
             const err = new Error('At least 2 vote options are required');
@@ -2151,6 +2162,7 @@ module.exports = function createVoteService (app, deps = {}) {
         topicDownloadBdocFinal,
         topicDownloadZipFinal,
         getVoteResults,
+        getVotesResultsByVoteIds,
         getBdocURL,
         getZipURL,
         getAllVotesResults,
