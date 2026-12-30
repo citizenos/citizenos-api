@@ -3,7 +3,8 @@
 const Mailgun = require('mailgun.js');
 const formData = require('form-data');
 const addrs = require('email-addresses');
-const inlineCss = require('inline-css');
+const juiceMod = require('juice');
+const juice = juiceMod.default || juiceMod;
 const { convert } = require('html-to-text');
 const noKey = 'campaign-mailgun: API key not set';
 
@@ -56,10 +57,7 @@ function mailgun (options) {
     return post(html, images, attachments);
 
     function inlineHtml () {
-      const config = {
-        url: authority
-      };
-      return inlineCss(model.html, config);
+      return juice(model.html);
     }
 
     function getImages () {
