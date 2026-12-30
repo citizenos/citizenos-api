@@ -2995,6 +2995,90 @@ if (_isMainTestFile) suite('Users', function () {
                     });
                 });
             });
+
+            suite('Phase counters', function () {
+                test('Success - returns accurate live integer counts for group topics with include=vote,event', async function () {
+                    const discussionLib = require('./discussion');
+                    const ideationLib = require('./ideation');
+                    const agentCreator = request.agent(app);
+                    const agentVoter1 = request.agent(app);
+                    const agentVoter2 = request.agent(app);
+                    const creator = await userLib.createUserAndLogin(agentCreator, null, null, null);
+                    const voter1 = await userLib.createUserAndLogin(agentVoter1, null, null, null);
+                    const voter2 = await userLib.createUserAndLogin(agentVoter2, null, null, null);
+                    const grp = (await groupCreate(agentCreator, creator.id, 'Phase Counter Group', null, Group.VISIBILITY.public)).body.data;
+
+                    const attach = async (topicId) => {
+                        await topicLib.topicMemberGroupsCreate(agentCreator, creator.id, topicId, { groupId: grp.id, level: TopicMemberGroup.LEVELS.edit });
+                    };
+
+                    // 1. inProgress with 2 comments
+                    const discTopic = (await topicLib.topicCreate(agentCreator, creator.id, null, Topic.STATUSES.ideation, null, Topic.VISIBILITY.public)).body.data;
+                    await Topic.update({ title: 'Grp Counter Disc' }, { where: { id: discTopic.id } });
+                    const discussion = (await discussionLib.discussionCreate(agentCreator, creator.id, discTopic.id, 'Q?')).body.data;
+                    await topicLib.topicUpdateStatus(agentCreator, creator.id, discTopic.id, Topic.STATUSES.inProgress);
+                    await discussionLib.topicCommentCreate(agentCreator, creator.id, discTopic.id, discussion.id, null, null, models.Comment.TYPES.pro, 'S1', 'T1');
+                    await discussionLib.topicCommentCreate(agentCreator, creator.id, discTopic.id, discussion.id, null, null, models.Comment.TYPES.con, 'S2', 'T2');
+                    await attach(discTopic.id);
+
+                    // 2. ideation with 2 published, 1 draft, 1 soft-deleted idea
+                    const ideaTopic = (await topicLib.topicCreate(agentCreator, creator.id, null, Topic.STATUSES.draft, null, Topic.VISIBILITY.public)).body.data;
+                    await Topic.update({ title: 'Grp Counter Idea' }, { where: { id: ideaTopic.id } });
+                    const ideation = (await ideationLib.ideationCreate(agentCreator, creator.id, ideaTopic.id, 'Ideas?')).body.data;
+                    await topicLib.topicUpdateStatus(agentCreator, creator.id, ideaTopic.id, Topic.STATUSES.ideation);
+                    await models.Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Pub 1', description: 'D1', status: 'published' });
+                    await models.Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Pub 2', description: 'D2', status: 'published' });
+                    await models.Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Draft 1', description: 'D3', status: 'draft' });
+                    const delIdea = await models.Idea.create({ ideationId: ideation.id, authorId: creator.id, statement: 'Del 1', description: 'D4', status: 'published' });
+                    await delIdea.destroy();
+                    await attach(ideaTopic.id);
+
+                    // 3. voting topics with 2, 1, and 0 voters
+                    const opts = [{ value: 'YES' }, { value: 'NO' }];
+                    const makeVote = async (title) => {
+                        const t = (await topicLib.topicCreate(agentCreator, creator.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                        await Topic.update({ title }, { where: { id: t.id } });
+                        const v = (await topicLib.topicVoteCreate(agentCreator, creator.id, t.id, opts, 1, 1, false, null, null, models.Vote.TYPES.regular, models.Vote.AUTH_TYPES.soft)).body.data;
+                        await topicLib.topicUpdateStatus(agentCreator, creator.id, t.id, Topic.STATUSES.voting);
+                        await attach(t.id);
+                        return { topic: t, vote: v };
+                    };
+                    const vote2 = await makeVote('Grp Counter Vote2');
+                    const vote1 = await makeVote('Grp Counter Vote1');
+                    const vote0 = await makeVote('Grp Counter Vote0');
+                    await topicLib.topicVoteVote(agentVoter1, voter1.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[0].id }]);
+                    await topicLib.topicVoteVote(agentVoter2, voter2.id, vote2.topic.id, vote2.vote.id, [{ optionId: vote2.vote.options.rows[1].id }]);
+                    await topicLib.topicVoteVote(agentVoter1, voter1.id, vote1.topic.id, vote1.vote.id, [{ optionId: vote1.vote.options.rows[0].id }]);
+
+                    // 4. followUp with events
+                    const followTopic = (await topicLib.topicCreate(agentCreator, creator.id, null, Topic.STATUSES.inProgress, null, Topic.VISIBILITY.public)).body.data;
+                    await Topic.update({ title: 'Grp Counter Follow' }, { where: { id: followTopic.id } });
+                    await topicLib.topicUpdateStatus(agentCreator, creator.id, followTopic.id, Topic.STATUSES.followUp);
+                    await topicLib.topicEventCreate(agentCreator, creator.id, followTopic.id, 'Event 1', 'Body 1');
+                    await topicLib.topicEventCreate(agentCreator, creator.id, followTopic.id, 'Event 2', 'Body 2');
+                    await attach(followTopic.id);
+                    const activeEventsCount = await models.TopicEvent.count({ where: { topicId: followTopic.id } });
+
+                    const authRes = await agentCreator
+                        .get(`/api/users/${creator.id}/groups/${grp.id}/members/topics`)
+                        .query({ limit: 50, offset: 0, include: 'vote,event' })
+                        .expect(200);
+                    const pubRes = await request.agent(app)
+                        .get(`/api/groups/${grp.id}/members/topics`)
+                        .query({ limit: 50, offset: 0, include: 'vote,event' })
+                        .expect(200);
+
+                    for (const res of [authRes, pubRes]) {
+                        const byId = new Map(res.body.data.rows.map((r) => [r.id, r]));
+                        assert.strictEqual(byId.get(discTopic.id).comments.count, 2);
+                        assert.strictEqual(byId.get(ideaTopic.id).ideation.ideas.count, 2);
+                        assert.strictEqual(byId.get(vote2.topic.id).vote.votersCount, 2);
+                        assert.strictEqual(byId.get(vote1.topic.id).vote.votersCount, 1);
+                        assert.strictEqual(byId.get(vote0.topic.id).vote.votersCount, 0);
+                        assert.strictEqual(byId.get(followTopic.id).events.count, activeEventsCount);
+                    }
+                });
+            });
         });
     });
 });

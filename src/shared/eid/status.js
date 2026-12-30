@@ -22,8 +22,17 @@ const createEidStatusService = function ({
     getWebEid
 }) {
     const getAuthReqStatus = async (authType, token, timeoutMs) => {
-        const tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
-        const loginFlowData = cryptoLib.decrypt(config.session.secret, tokenData.sessionDataEncrypted);
+        let tokenData;
+        let loginFlowData;
+        try {
+            tokenData = jwt.verify(token, config.session.publicKey, { algorithms: [config.session.algorithm] });
+            loginFlowData = cryptoLib.decrypt(config.session.secret, tokenData.sessionDataEncrypted);
+        } catch (err) {
+            const validationErr = new Error(err?.name === 'TokenExpiredError' ? 'TIMEOUT' : (err?.message || 'Invalid authentication token'), { cause: err });
+            validationErr.name = 'ValidationError';
+            validationErr.status = 400;
+            throw validationErr;
+        }
         let authLib;
         let defaultErrorMessage;
         switch (authType) {
@@ -36,15 +45,31 @@ const createEidStatusService = function ({
                 defaultErrorMessage = 'USER_CANCELLED';
                 break;
         }
-        const response = authLib ? await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs) : null;
         if (!authLib) {
             throw new Error('Authentication provider is not configured');
         }
+        const response = await authLib.statusAuth(loginFlowData.sessionId, loginFlowData.sessionHash, timeoutMs);
+        if (!response) {
+            const err = new Error('Empty response from authentication provider');
+            err.name = 'ValidationError';
+            err.status = 400;
+            throw err;
+        }
         if (response.error) {
-            throw new Error(response.error, response.error.code);
+            const err = new Error(typeof response.error === 'string' ? response.error : (response.error.message || defaultErrorMessage));
+            if (response.error.code !== undefined) {
+                err.code = response.error.code;
+            }
+            throw err;
         } else if (response.state === 'RUNNING') {
             return response.state;
         } else if (response.state === 'COMPLETE') {
+            if (!response.result) {
+                const err = new Error(defaultErrorMessage);
+                err.name = 'ValidationError';
+                err.status = 400;
+                throw err;
+            }
             switch (response.result.endResult || response.result) {
                 case 'OK': {
                     let personalInfo = response.personalInfo || (response.result && response.result.documentNumber ? response.result : response.attributes);
@@ -54,8 +79,20 @@ const createEidStatusService = function ({
                     if (response.result && response.result.documentNumber) {
                         personalInfo = Object.assign({}, personalInfo, { documentNumber: response.result.documentNumber });
                     }
+                    if (!personalInfo) {
+                        const err = new Error('Missing personal identification data');
+                        err.name = 'ValidationError';
+                        err.status = 400;
+                        throw err;
+                    }
                     if (!personalInfo.pid && personalInfo.documentNumber) {
                         personalInfo.pid = personalInfo.documentNumber;
+                    }
+                    if (!personalInfo.pid) {
+                        const err = new Error('Missing personal identification code');
+                        err.name = 'ValidationError';
+                        err.status = 400;
+                        throw err;
                     }
 
                     if (loginFlowData.userId) {
@@ -67,6 +104,10 @@ const createEidStatusService = function ({
                     throw new Error(response.result?.endResult || response.result || defaultErrorMessage);
             }
         }
+        const err = new Error(defaultErrorMessage || 'Unexpected authentication state');
+        err.name = 'ValidationError';
+        err.status = 400;
+        throw err;
     };
 
     const getIdCardCert = async (res, token) => {

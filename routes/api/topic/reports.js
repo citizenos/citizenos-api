@@ -85,7 +85,7 @@ module.exports = function (app) {
     app.post(
         ['/api/users/:userId/topics/:topicId/reports/:reportId/review', '/api/topics/:topicId/reports/:reportId/review'],
         loginCheck(['partner']),
-        topicService.hasPermission(topicService.LEVELS.read),
+        topicService.hasPermission(topicService.LEVELS.edit),
         async function (req, res, next) {
             try {
                 await topicService.reviewTopicReport({

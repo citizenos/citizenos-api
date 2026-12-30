@@ -106,7 +106,7 @@ module.exports = function (app) {
         };
 
         return jwt.sign(jwtPayload, config.session.privateKey, {
-            expiresIn: '1m',
+            expiresIn: '15m',
             algorithm: config.session.algorithm
         });
     }
@@ -247,7 +247,40 @@ module.exports = function (app) {
     };
 
     const _inlineToClasses = async (html) => {
-        return html.replace(/style=/gi, 'class=').replace(/text-align:/gi, '');
+        if (typeof html !== 'string') return html;
+        const converted = html.replace(/<([a-z0-9]+)([^>]*)>/gi, (full, tag, attrs) => {
+            const styleMatch = /\sstyle=(["'])([\s\S]*?)\1/i.exec(attrs);
+            if (!styleMatch) return full;
+            const quote = styleMatch[1];
+            const declarations = styleMatch[2]
+                .split(';')
+                .map((d) => d.trim())
+                .filter(Boolean);
+            const alignClasses = [];
+            const remaining = [];
+            for (const decl of declarations) {
+                const alignMatch = /^text-align\s*:\s*(left|center|right|justify)$/i.exec(decl);
+                if (alignMatch) {
+                    alignClasses.push(alignMatch[1].toLowerCase());
+                } else {
+                    remaining.push(decl);
+                }
+            }
+            if (!alignClasses.length) return full;
+            let nextAttrs = attrs.replace(styleMatch[0], remaining.length ? ` style=${quote}${remaining.join('; ')}${quote}` : '');
+            const classMatch = /\sclass=(["'])([\s\S]*?)\1/i.exec(nextAttrs);
+            if (classMatch) {
+                const existing = classMatch[2].split(/\s+/).filter(Boolean);
+                for (const cls of alignClasses) {
+                    if (!existing.includes(cls)) existing.push(cls);
+                }
+                nextAttrs = nextAttrs.replace(classMatch[0], ` class=${classMatch[1]}${existing.join(' ')}${classMatch[1]}`);
+            } else {
+                nextAttrs += ` class="${alignClasses.join(' ')}"`;
+            }
+            return `<${tag}${nextAttrs}>`;
+        });
+        return converted.replace(/(<\/(?:p|h[1-6]|code)>)\s*<br\s*\/?>/gi, '$1');
     };
 
     const _syncTopicWithPad = async function (topicId, context, actor, rev, addActivity, externalTransaction, options = {}) {
@@ -328,10 +361,10 @@ module.exports = function (app) {
                 || [Topic.STATUSES.inProgress, Topic.STATUSES.draft, Topic.STATUSES.ideation].includes(topic.status)
                 || (!_hasVisibleHtmlContent(previousDescription) && _hasVisibleHtmlContent(html));
 
-            if (shouldPersist) {
+            if (shouldPersist && html !== previousDescription) {
                 await topic.update(
                     { description: html },
-                    { transaction: t }
+                    { transaction: t, silent: !actor }
                 );
             }
             return topic;

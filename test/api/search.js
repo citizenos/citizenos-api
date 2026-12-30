@@ -40,6 +40,7 @@ const models = app.get('models');
 
 const User = models.User;
 const Topic = models.Topic;
+const Group = models.Group;
 
 const cosEtherpad = app.get('cosEtherpad');
 const cosSignature = app.get('cosSignature');
@@ -107,6 +108,79 @@ if (_isMainTestFile) suite('Search', function () {
             const data = (await search(agent, params)).body.data;
 
             assert.deepEqual(data, expectedResult);
+        });
+
+        test('#367 multi-word non-contiguous search, comma-separated include, substring group match, and newer-first ordering', async function () {
+            const agent = request.agent(app);
+            const user = await userLib.createUserAndLogin(agent, null, null, null);
+            const token = `W5SRCH${Date.now()}`;
+
+            const oldTopic = await Topic.create({
+                title: `${token} Alpha middle Beta`,
+                status: Topic.STATUSES.inProgress,
+                visibility: Topic.VISIBILITY.public,
+                creatorId: user.id,
+                padUrl: `https://pad.test/p/${token}-old`,
+                createdAt: new Date('2025-01-01T00:00:00.000Z')
+            });
+            const newTopic = await Topic.create({
+                title: `Beta extra ${token} Alpha`,
+                status: Topic.STATUSES.inProgress,
+                visibility: Topic.VISIBILITY.public,
+                creatorId: user.id,
+                padUrl: `https://pad.test/p/${token}-new`,
+                createdAt: new Date('2026-06-01T00:00:00.000Z')
+            });
+            const missingWordTopic = await Topic.create({
+                title: `${token} Alpha only`,
+                status: Topic.STATUSES.inProgress,
+                visibility: Topic.VISIBILITY.public,
+                creatorId: user.id,
+                padUrl: `https://pad.test/p/${token}-missing`,
+                createdAt: new Date('2026-07-01T00:00:00.000Z')
+            });
+            await models.TopicMemberUser.create({ topicId: oldTopic.id, userId: user.id, level: models.TopicMemberUser.LEVELS.admin });
+            await models.TopicMemberUser.create({ topicId: newTopic.id, userId: user.id, level: models.TopicMemberUser.LEVELS.admin });
+            await models.TopicMemberUser.create({ topicId: missingWordTopic.id, userId: user.id, level: models.TopicMemberUser.LEVELS.admin });
+
+            const oldGroup = await Group.create({
+                name: `Prefix ${token} Alpha Group`,
+                visibility: Group.VISIBILITY.public,
+                creatorId: user.id,
+                createdAt: new Date('2025-02-01T00:00:00.000Z')
+            });
+            const newGroup = await Group.create({
+                name: `Alpha ${token} Newer Group`,
+                visibility: Group.VISIBILITY.public,
+                creatorId: user.id,
+                createdAt: new Date('2026-08-01T00:00:00.000Z')
+            });
+            await models.GroupMemberUser.create({ groupId: oldGroup.id, userId: user.id, level: models.GroupMemberUser.LEVELS.admin });
+            await models.GroupMemberUser.create({ groupId: newGroup.id, userId: user.id, level: models.GroupMemberUser.LEVELS.admin });
+
+            // Comma-separated include + non-contiguous reversed words
+            const resComma = (await search(agent, {
+                str: `Beta ${token} Alpha`,
+                include: 'my.topic,public.topic',
+                limit: 10
+            })).body.data;
+
+            assert.equal(resComma.results.public.topics.count, 2);
+            assert.deepEqual(resComma.results.public.topics.rows.map((t) => t.id), [newTopic.id, oldTopic.id]);
+            assert.equal(resComma.results.my.topics.count, 2);
+            assert.deepEqual(resComma.results.my.topics.rows.map((t) => t.id), [newTopic.id, oldTopic.id]);
+
+            // Array include + substring match on public.group & newer-first ordering on my.group + public.group
+            const resGroup = (await search(agent, {
+                str: `${token} Alpha`,
+                include: ['my.group', 'public.group'],
+                limit: 10
+            })).body.data;
+
+            assert.equal(resGroup.results.public.groups.count, 2);
+            assert.deepEqual(resGroup.results.public.groups.rows.map((g) => g.id), [newGroup.id, oldGroup.id]);
+            assert.equal(resGroup.results.my.groups.count, 2);
+            assert.deepEqual(resGroup.results.my.groups.rows.map((g) => g.id), [newGroup.id, oldGroup.id]);
         });
 
     });

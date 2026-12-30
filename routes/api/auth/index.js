@@ -85,13 +85,16 @@ module.exports = function (app) {
     /**
      * Login
      */
-    app.post('/api/auth/login', rateLimiter(50), speedLimiter(15), expressRateLimitInput(['body.email'], 15 * 60 * 1000, 10), function (req, res) {
+    app.post('/api/auth/login', rateLimiter(50), speedLimiter(15), expressRateLimitInput(['body.email'], 15 * 60 * 1000, 10), function (req, res, next) {
         if (req.body?.email) {
             logger.debug('authenticate local', util.emailToMaskedEmail(req.body.email));
         }
         passport.authenticate('local', {
             keepSessionInfo: true
         }, function (err, user) {
+            if (err instanceof Error) {
+                return next(err);
+            }
             if (err || !user) {
                 logger.warn('Login failed for user', util.emailToMaskedEmail(req.body?.email) || '[invalid email]', err?.message);
                 return res.badRequest(err?.message, err?.code);
@@ -100,7 +103,7 @@ module.exports = function (app) {
             setAuthCookie(req, res, user.id);
 
             return res.ok(user);
-        })(req, res);
+        })(req, res, next);
     });
 
     app.post('/api/auth/logout', asyncMiddleware(async function (req, res) {

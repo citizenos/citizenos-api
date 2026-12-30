@@ -1,6 +1,6 @@
 # System & Application Architecture
 
-`citizenos-api` is a modular Express 5 application built on Node.js 24, Sequelize 6 (PostgreSQL 15), and Redis 7. Rather than an external IoC framework, it uses the Express `app` instance as a lightweight service locator (`app.set()` / `app.get()`), cleanly separating HTTP transport (`routes/api/`), domain business logic (`services/`), infrastructure adapters (`libs/`), and persistence (`db/models/`).
+`citizenos-api` is a modular Express 5 application built on Node.js 26, Sequelize 6 (PostgreSQL 15), and Redis 7. Rather than an external IoC framework, it uses the Express `app` instance as a lightweight service locator (`app.set()` / `app.get()`), cleanly separating HTTP transport (`routes/api/`), domain business logic (`services/`), infrastructure adapters (`libs/`), and persistence (`db/models/`).
 
 ---
 

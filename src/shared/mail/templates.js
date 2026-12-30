@@ -109,14 +109,28 @@ const createMailTemplates = function ({
             templateObj.body = fs.readFileSync(pathTemplateFallback, { encoding: 'utf8' });
         }
 
+        let fallbackTranslations = null;
+        if (lang !== 'en') {
+            try {
+                fallbackTranslations = JSON.parse(fs.readFileSync(pathTranslationsFallback, { encoding: 'utf8' }));
+            } catch (fallbackErr) {
+                if (logger) {
+                    logger.debug(fallbackErr);
+                }
+            }
+        }
+
         try {
-            templateObj.translations = JSON.parse(fs.readFileSync(pathTranslations, { encoding: 'utf8' }));
+            const langTranslations = JSON.parse(fs.readFileSync(pathTranslations, { encoding: 'utf8' }));
+            templateObj.translations = fallbackTranslations
+                ? _.defaultsDeep({}, langTranslations, fallbackTranslations)
+                : langTranslations;
         } catch (e) {
             if (logger) {
                 logger.debug(e);
                 logger.warn('Could not read translations using fallback instead!', pathTemplate, pathTemplateFallback);
             }
-            templateObj.translations = JSON.parse(fs.readFileSync(pathTranslationsFallback, { encoding: 'utf8' }));
+            templateObj.translations = fallbackTranslations || JSON.parse(fs.readFileSync(pathTranslationsFallback, { encoding: 'utf8' }));
         }
 
         if (templateCache.size >= MAX_TEMPLATE_CACHE_SIZE) {

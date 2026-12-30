@@ -33,7 +33,13 @@ module.exports = function (sequelize, Sequelize) {
             question: {
                 type: Sequelize.STRING(2048),
                 allowNull: true,
-                comment: 'Question the discussion is about'
+                comment: 'Question the discussion is about',
+                validate: {
+                    len: {
+                        args: [1, 2048],
+                        msg: 'Discussion question can be 1 to 2048 characters long.'
+                    }
+                }
             },
 
             deadline: {

@@ -36,7 +36,7 @@ const createSmartIdClient = function ({ config, crypto = nodeCrypto }) {
         apiPath: config.services.smartId.apiPath,
         authorizeToken: config.services.smartId.authorizeToken,
         relyingPartyUUID: config.services.smartId.relyingPartyUUID,
-        replyingPartyName: config.services.smartId.replyingPartyName,
+        replyingPartyName: config.services.smartId.relyingPartyName || config.services.smartId.replyingPartyName,
         issuers: config.services.signature?.certificates?.issuers
     });
 
@@ -61,7 +61,7 @@ const createMobileIdClient = function ({ config }) {
         apiPath: config.services.mobileId.apiPath,
         authorizeToken: config.services.mobileId.authorizeToken,
         relyingPartyUUID: config.services.mobileId.relyingPartyUUID,
-        replyingPartyName: config.services.mobileId.replyingPartyName,
+        replyingPartyName: config.services.mobileId.relyingPartyName || config.services.mobileId.replyingPartyName,
         issuers: config.services.signature?.certificates?.issuers
     });
 

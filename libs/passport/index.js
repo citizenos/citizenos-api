@@ -225,48 +225,51 @@ module.exports = function (app) {
                 passwordField: 'password'
             },
             async function (email, password, done) {
-
-                if (!validator.isEmail(email)) {
-                    return done({message: 'Invalid email.'}, false);
-                }
-
-                const user = await User
-                    .findOne({
-                        where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email))
-                    });
-
-                if (user && cryptoLib.verifyPassword(password, user.password)) {
-                    if (cryptoLib.isLegacyPasswordHash(user.password)) {
-                        try {
-                            await User.update(
-                                { password: cryptoLib.hashPassword(password) },
-                                { where: { id: user.id }, hooks: false, validate: false }
-                            );
-                        } catch (rehashErr) {
-                            logger.warn('Failed to upgrade legacy password hash for user', user.id, rehashErr.message);
-                        }
+                try {
+                    if (!validator.isEmail(email)) {
+                        return done({message: 'Invalid email.'}, false);
                     }
-                    const userData = user.toJSON();
-                    userData.termsVersion = user.dataValues.termsVersion;
-                    userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
 
-                    if (!user.emailIsVerified) {
-                        await emailLib.sendAccountVerification(user.email, user.emailVerificationCode);
+                    const user = await User
+                        .findOne({
+                            where: db.where(db.fn('lower', db.col('email')), db.fn('lower', email))
+                        });
 
+                    if (user && cryptoLib.verifyPassword(password, user.password)) {
+                        if (cryptoLib.isLegacyPasswordHash(user.password)) {
+                            try {
+                                await User.update(
+                                    { password: cryptoLib.hashPassword(password) },
+                                    { where: { id: user.id }, hooks: false, validate: false }
+                                );
+                            } catch (rehashErr) {
+                                logger.warn('Failed to upgrade legacy password hash for user', user.id, rehashErr.message);
+                            }
+                        }
+                        const userData = user.toJSON();
+                        userData.termsVersion = user.dataValues.termsVersion;
+                        userData.termsAcceptedAt = user.dataValues.termsAcceptedAt;
+
+                        if (!user.emailIsVerified) {
+                            await emailLib.sendAccountVerification(user.email, user.emailVerificationCode);
+
+                            return done({
+                                message: 'The account verification has not been completed. Please check your e-mail.',
+                                code: 2
+                            }, false);
+                        }
+
+                        return done(null, userData);
+                    } else {
                         return done({
-                            message: 'The account verification has not been completed. Please check your e-mail.',
-                            code: 2
+                            message: 'Invalid password',
+                            code: 1
                         }, false);
                     }
-
-                    return done(null, userData);
-                } else {
-                    return done({
-                        message: 'Invalid password',
-                        code: 1
-                    }, false);
+                } catch (err) {
+                    logger.error('LocalStrategy authentication error', err);
+                    return done(err);
                 }
-
             }
         ));
     };

@@ -3,6 +3,7 @@
 const validator = require('validator');
 const DomainError = require('../shared/utils/DomainError');
 const { parseLimit, parseOffset } = require('../shared/utils/pagination');
+const { buildMultiWordIlike } = require('../shared/utils/search');
 
 /**
  * Query model for Topic read views (`readPublicTopic`, `readAuthTopic`) and topic listings
@@ -39,13 +40,44 @@ module.exports = function createTopicReadModelQuery (app) {
         }
     };
 
+    const normalizeInclude = (include) => {
+        if (!include) return [];
+        const raw = Array.isArray(include) ? include : [include];
+        return raw
+            .flatMap((entry) => (typeof entry === 'string' ? entry.split(',') : []))
+            .map((entry) => entry.trim())
+            .filter(Boolean);
+    };
+
+    const getDiscussionCommentCountsByTopicIds = async (topicIds) => {
+        const uniqueTopicIds = [...new Set((topicIds || []).filter(Boolean))];
+        if (!uniqueTopicIds.length) {
+            return new Map();
+        }
+        const rows = await db.query(
+            `SELECT td."topicId", COUNT(dc."commentId")::integer AS "count"
+             FROM "TopicDiscussions" td
+             JOIN "DiscussionComments" dc ON dc."discussionId" = td."discussionId"
+             WHERE td."topicId" IN (:topicIds)
+             GROUP BY td."topicId"`,
+            {
+                replacements: { topicIds: uniqueTopicIds },
+                type: db.QueryTypes.SELECT,
+                raw: true
+            }
+        );
+        return new Map(rows.map((r) => [r.topicId, parseInt(r.count, 10) || 0]));
+    };
+
     const readPublicTopic = async (topicId, include) => {
         const votesFacade = getVotesFacade();
-        await getTopicFacade().syncTopicAuthors(topicId); // TODO: On every public topic read we sync authors with EP, can we do better?
-
-        if (include && !Array.isArray(include)) {
-            include = [include];
+        try {
+            await getTopicFacade().syncTopicAuthors(topicId); // TODO: On every public topic read we sync authors with EP, can we do better?
+        } catch (err) {
+            logger.error('Failed to sync topic authors on public read', topicId, err);
         }
+
+        include = normalizeInclude(include);
 
         let join = '';
         let returncolumns = '';
@@ -99,7 +131,7 @@ module.exports = function createTopicReadModelQuery (app) {
                     ) as te ON te."topicId" = t.id
                     `;
                 returncolumns += `
-                    , COALESCE(te.count, 0) AS "events.count"
+                    , COALESCE(te.count, 0)::integer AS "events.count"
                     `;
             }
         }
@@ -299,17 +331,19 @@ module.exports = function createTopicReadModelQuery (app) {
 
     const readAuthTopic = async (topicId, include, user, partner) => {
         const votesFacade = getVotesFacade();
-        await getTopicFacade().syncTopicAuthors(topicId);
+        try {
+            await getTopicFacade().syncTopicAuthors(topicId);
+        } catch (err) {
+            logger.error('Failed to sync topic authors on auth read', topicId, err);
+        }
 
         let join = '';
         let returncolumns = '';
         let authorColumns = ' u.id, u.name ';
 
-        if (include && !Array.isArray(include)) {
-            include = [include];
-        }
+        include = normalizeInclude(include);
 
-        if (include) {
+        if (include.length) {
             if (include.indexOf('ideation') > -1) {
                 returncolumns += `
                     , ti."question" as "ideation.question"
@@ -359,7 +393,7 @@ module.exports = function createTopicReadModelQuery (app) {
                     ) as te ON te."topicId" = t.id
                 `;
                 returncolumns += `
-                    , COALESCE(te.count, 0) AS "events.count"
+                    , COALESCE(te.count, 0)::integer AS "events.count"
                 `;
             }
         }
@@ -524,7 +558,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         i."createdAt",
                         i."deadline",
                         i."creatorId",
-                        COALESCE(id."ideaCount", 0) as "ideaCount"
+                        COALESCE(id."ideaCount", 0)::integer as "ideaCount"
                     FROM "TopicIdeations" ti INNER JOIN
                         (
                             SELECT
@@ -537,8 +571,9 @@ module.exports = function createTopicReadModelQuery (app) {
                             ON i.id = ti."ideationId"
                     LEFT JOIN (
                         SELECT "ideationId",
-                        COUNT("ideationId") as "ideaCount"
+                        COUNT("ideationId")::integer as "ideaCount"
                         FROM "Ideas"
+                        WHERE "deletedAt" IS NULL AND status = 'published'
                         GROUP BY "ideationId"
                     ) id ON ti."ideationId" = id."ideationId"
                 ) AS ti ON (ti."topicId" = t.id)
@@ -641,7 +676,7 @@ module.exports = function createTopicReadModelQuery (app) {
         const offset = parseOffset(queryParams.offset, 0);
         const limit = parseLimit(queryParams.limit, limitDefault, limitMax);
 
-        let include = queryParams.include;
+        let include = normalizeInclude(queryParams.include);
 
         const visibility = queryParams.visibility;
         const creatorId = queryParams.creatorId;
@@ -657,13 +692,8 @@ module.exports = function createTopicReadModelQuery (app) {
         validateStatuses(statuses);
         validateVisibility(visibility);
 
-        let voteResults = false;
         let join = '';
         let returncolumns = '';
-
-        if (!Array.isArray(include)) {
-            include = [include];
-        }
 
         let groupBy = '';
         if (include.indexOf('vote') > -1) {
@@ -691,7 +721,6 @@ module.exports = function createTopicReadModelQuery (app) {
             , tv."minChoices" as "vote.minChoices"
             , tv."type" as "vote.type"
             `;
-            voteResults = votesFacade.getAllVotesResults(userId);
             groupBy += `, tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."reminderSent", tv."reminderTime", tv."maxChoices", tv."minChoices", tv."type", tv."autoClose"`;
         }
 
@@ -706,14 +735,15 @@ module.exports = function createTopicReadModelQuery (app) {
                     ) AS te ON te."topicId" = t.id
             `;
             returncolumns += `
-            , COALESCE(te.count, 0) AS "events.count"
+            , COALESCE(te.count, 0)::integer AS "events.count"
             `;
             groupBy += `, te.count`;
         }
 
         let where = ` t."deletedAt" IS NULL
                     AND t.title IS NOT NULL
-                    AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none' `;
+                    AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none'
+                    AND (t.status <> 'draft' OR tmup.level IS NOT NULL OR COALESCE(tmgp.level, 'none')::"enum_TopicMemberUsers_level" >= 'edit') `;
 
         let categories = queryParams.categories;
         if (categories && !Array.isArray(categories)) {
@@ -776,10 +806,10 @@ module.exports = function createTopicReadModelQuery (app) {
             }
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawTitle = queryParams.title || queryParams.search;
+        const userTitleMatch = buildMultiWordIlike('t.title', rawTitle, 'userTitleTok');
+        if (userTitleMatch.clause) {
+            where += ` AND ${userTitleMatch.clause} `;
         }
 
         const orderBy = queryParams.orderBy;
@@ -848,7 +878,7 @@ module.exports = function createTopicReadModelQuery (app) {
                      tv."voteId" as "vote.id",
                      ti."ideationId" as "ideationId",
                      ti."ideationId" as "ideation.id",
-                     ti."ideaCount" as "ideation.ideas.count",
+                     ti."ideaCount"::integer as "ideation.ideas.count",
                      COALESCE(t."lastActivityAt", t."updatedAt") as "lastActivity",
                      CASE WHEN t.status = 'voting' THEN 1
                         WHEN t.status = 'inProgress' THEN 2
@@ -925,7 +955,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         i."createdAt",
                         i."deadline",
                         i."creatorId",
-                        COALESCE(id."ideaCount", 0) as "ideaCount"
+                        COALESCE(id."ideaCount", 0)::integer as "ideaCount"
                     FROM "TopicIdeations" ti INNER JOIN
                         (
                             SELECT
@@ -938,8 +968,9 @@ module.exports = function createTopicReadModelQuery (app) {
                             ON i.id = ti."ideationId"
                     LEFT JOIN (
                         SELECT "ideationId",
-                        COUNT("ideationId") as "ideaCount"
+                        COUNT("ideationId")::integer as "ideaCount"
                         FROM "Ideas"
+                        WHERE "deletedAt" IS NULL AND status = 'published'
                         GROUP BY "ideationId"
                     ) id ON ti."ideationId" = id."ideationId"
                     ) AS ti ON (ti."topicId" = t.id)
@@ -953,8 +984,7 @@ module.exports = function createTopicReadModelQuery (app) {
                 OFFSET :offset LIMIT :limit
             ;`;
 
-        let rows;
-        const rowsquery = db
+        const rows = await db
             .query(
                 query,
                 {
@@ -965,7 +995,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         visibility: visibility,
                         statuses: statuses,
                         creatorId: creatorId,
-                        title: title,
+                        ...userTitleMatch.replacements,
                         language: language,
                         country: country,
                         offset: offset,
@@ -976,7 +1006,6 @@ module.exports = function createTopicReadModelQuery (app) {
                     nest: true
                 }
             );
-        [rows, voteResults] = await Promise.all([rowsquery, voteResults]);
         const rowCount = rows.length;
 
         const result = {
@@ -986,14 +1015,30 @@ module.exports = function createTopicReadModelQuery (app) {
         };
 
         if (rowCount > 0) {
+            const topicIds = rows.map((t) => t.id);
+            const voteIds = include.indexOf('vote') > -1
+                ? rows.map((t) => t.vote?.id).filter(Boolean)
+                : [];
+            const [commentCountsByTopicId, voteResultsByVoteId] = await Promise.all([
+                getDiscussionCommentCountsByTopicIds(topicIds),
+                include.indexOf('vote') > -1
+                    ? votesFacade.getVotesResultsByVoteIds(voteIds, userId)
+                    : Promise.resolve(new Map())
+            ]);
+
             rows.forEach((topic) => {
                 result.countTotal = topic.countTotal;
                 delete topic.countTotal;
                 topic.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
+                topic.comments = {
+                    ...(topic.comments || {}),
+                    count: commentCountsByTopicId.get(topic.id) ?? 0
+                };
 
                 if (!topic.vote || !topic.vote.id) {
                     delete topic.vote;
                 } else if (include.indexOf('vote') > -1) {
+                    const topicVoteResults = voteResultsByVoteId.get(topic.vote.id) || [];
                     const options = [];
                     if (topic.vote.options) {
                         topic.vote.options.forEach(function (voteOption) {
@@ -1002,21 +1047,22 @@ module.exports = function createTopicReadModelQuery (app) {
                             o.id = optText[0];
                             o.value = optText[1];
                             o.ideaId = optText[2] || null;
-                            let voteResult = 0;
-                            if (voteResults && voteResults.length) {
-                                voteResult = voteResults.find(opt => opt.optionId === optText[0]);
+                            if (topicVoteResults.length) {
+                                const voteResult = topicVoteResults.find(opt => opt.optionId === optText[0]);
                                 if (voteResult) {
                                     o.voteCount = parseInt(voteResult.voteCount, 10);
                                     if (voteResult.selected) {
                                         o.selected = voteResult.selected;
                                     }
                                 }
-                                topic.vote.votersCount = voteResults[0].votersCount;
                             }
 
                             options.push(o);
                         });
                     }
+                    topic.vote.votersCount = topicVoteResults.length
+                        ? parseInt(topicVoteResults[0].votersCount, 10)
+                        : 0;
                     topic.vote.options = {
                         count: options.length,
                         rows: options
@@ -1036,13 +1082,25 @@ module.exports = function createTopicReadModelQuery (app) {
         let join = '';
         let groupBy = '';
         let returncolumns = '';
-        let voteResults = false;
         const showModerated = queryParams.showModerated || false;
         const country = queryParams.country;
         const language = queryParams.language;
 
         const offset = parseOffset(queryParams.offset, 0);
         const limit = parseLimit(queryParams.limit, limitDefault, limitMax);
+        const orderBy = queryParams.orderBy;
+        const order = (queryParams.order?.toLowerCase() === 'asc') ? 'ASC' : 'DESC';
+        let orderSql = ` ORDER BY `;
+        switch (orderBy) {
+            case 'membersCount':
+                orderSql += ` t."memberCount" ${order} `;
+                break;
+            case 'created':
+                orderSql += ` t."createdAt" ${order} `;
+                break;
+            default:
+                orderSql += ` "lastActivity" ${order} `;
+        }
 
         let statuses = queryParams.statuses;
         if (statuses && !Array.isArray(statuses)) {
@@ -1050,12 +1108,9 @@ module.exports = function createTopicReadModelQuery (app) {
         }
         validateStatuses(statuses);
 
-        let include = queryParams.include;
-        if (!Array.isArray(include)) {
-            include = [include];
-        }
+        const include = normalizeInclude(queryParams.include);
 
-        if (include) {
+        if (include.length) {
             if (include.indexOf('vote') > -1) {
                 returncolumns += `
                 , (
@@ -1080,7 +1135,6 @@ module.exports = function createTopicReadModelQuery (app) {
                 , tv."type" as "vote.type"
                 `;
                 groupBy += `,tv."authType", tv."createdAt", tv."delegationIsAllowed", tv."description", tv."endsAt", tv."maxChoices", tv."minChoices", tv."type", tv."autoClose" `;
-                voteResults = votesFacade.getAllVotesResults();
             }
             if (include.indexOf('event') > -1) {
                 join += `LEFT JOIN (
@@ -1093,7 +1147,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         ) AS te ON te."topicId" = t.id
                 `;
                 returncolumns += `
-                , COALESCE(te.count, 0) AS "events.count"
+                , COALESCE(te.count, 0)::integer AS "events.count"
                 `;
                 groupBy += `,te."count" `;
             }
@@ -1147,10 +1201,10 @@ module.exports = function createTopicReadModelQuery (app) {
             where += ' AND t."sourcePartnerId" IN (:partnerId)';
         }
 
-        let title = queryParams.title || queryParams.search;
-        if (title) {
-            title = `%${title}%`;
-            where += ` AND t.title ILIKE :title `;
+        const rawPublicTitle = queryParams.title || queryParams.search;
+        const publicTitleMatch = buildMultiWordIlike('t.title', rawPublicTitle, 'pubTitleTok');
+        if (publicTitleMatch.clause) {
+            where += ` AND ${publicTitleMatch.clause} `;
         }
 
         // Raw SQL: paginated public topics without exposing private join tokens, with latest vote/ideation and window countTotal
@@ -1190,7 +1244,7 @@ module.exports = function createTopicReadModelQuery (app) {
                     NULL AS "comments.lastCreatedAt",
                     ti."ideationId" as "ideationId",
                     ti."ideationId" as "ideation.id",
-                    ti."ideaCount" as "ideation.ideas.count",
+                    ti."ideaCount"::integer as "ideation.ideas.count",
                     count(*) OVER()::integer AS "countTotal"
                     ${returncolumns}
                 FROM "Topics" t
@@ -1236,7 +1290,7 @@ module.exports = function createTopicReadModelQuery (app) {
                             i."createdAt",
                             i."deadline",
                             i."creatorId",
-                            COALESCE(id."ideaCount", 0) as "ideaCount"
+                            COALESCE(id."ideaCount", 0)::integer as "ideaCount"
                         FROM "TopicIdeations" ti INNER JOIN
                             (
                                 SELECT
@@ -1249,8 +1303,9 @@ module.exports = function createTopicReadModelQuery (app) {
                                 ON i.id = ti."ideationId"
                         LEFT JOIN (
                             SELECT "ideationId",
-                            COUNT("ideationId") as "ideaCount"
+                            COUNT("ideationId")::integer as "ideaCount"
                             FROM "Ideas"
+                            WHERE "deletedAt" IS NULL AND status = 'published'
                             GROUP BY "ideationId"
                         ) id ON ti."ideationId" = id."ideationId"
                     ) AS ti ON (ti."topicId" = t.id)
@@ -1258,11 +1313,10 @@ module.exports = function createTopicReadModelQuery (app) {
                 WHERE ${where}
                 GROUP BY t.id, tr.id, tr."moderatedReasonType", tr."moderatedReasonText", ti."ideationId", ti."ideaCount", c.id, mgc.count, tv."voteId"
                 ${groupBy}
-                ORDER BY "lastActivity" DESC
+                ${orderSql}
                 LIMIT :limit OFFSET :offset
             ;`;
-        let topics;
-        const topicsquery = db
+        const topics = await db
             .query(
                 query,
                 {
@@ -1271,7 +1325,7 @@ module.exports = function createTopicReadModelQuery (app) {
                         categories: categories,
                         statuses: statuses,
                         limit: limit,
-                        title: title,
+                        ...publicTitleMatch.replacements,
                         offset: offset,
                         country: country,
                         language: language
@@ -1281,20 +1335,35 @@ module.exports = function createTopicReadModelQuery (app) {
                     nest: true
                 }
             );
-        [topics, voteResults] = await Promise.all([topicsquery, voteResults]);
         if (!topics) {
             return null;
         }
 
         let countTotal = 0;
         if (topics && topics.length) {
+            const topicIds = topics.map((t) => t.id);
+            const voteIds = include.indexOf('vote') > -1
+                ? topics.map((t) => t.vote?.id).filter(Boolean)
+                : [];
+            const [commentCountsByTopicId, voteResultsByVoteId] = await Promise.all([
+                getDiscussionCommentCountsByTopicIds(topicIds),
+                include.indexOf('vote') > -1
+                    ? votesFacade.getVotesResultsByVoteIds(voteIds, null)
+                    : Promise.resolve(new Map())
+            ]);
+
             countTotal = topics[0].countTotal;
             topics.forEach(function (topic) {
                 topic.url = urlLib.getFe('/topics/:topicId', { topicId: topic.id });
 
                 delete topic.countTotal;
+                topic.comments = {
+                    ...(topic.comments || {}),
+                    count: commentCountsByTopicId.get(topic.id) ?? 0
+                };
 
-                if (include && include.indexOf('vote') > -1 && topic.vote.id) {
+                if (include.indexOf('vote') > -1 && topic.vote && topic.vote.id) {
+                    const topicVoteResults = voteResultsByVoteId.get(topic.vote.id) || [];
                     const options = [];
                     if (topic.vote.options) {
                         topic.vote.options.forEach(function (voteOption) {
@@ -1303,16 +1372,18 @@ module.exports = function createTopicReadModelQuery (app) {
                             o.id = optText[0];
                             o.value = optText[1];
                             o.ideaId = optText[2];
-                            if (voteResults && voteResults.length) {
-                                const result = voteResults.find(opt => opt.optionId === optText[0]);
+                            if (topicVoteResults.length) {
+                                const result = topicVoteResults.find(opt => opt.optionId === optText[0]);
                                 if (result) {
                                     o.voteCount = parseInt(result.voteCount, 10);
                                 }
-                                topic.vote.votersCount = voteResults[0].votersCount;
                             }
                             options.push(o);
                         });
                     }
+                    topic.vote.votersCount = topicVoteResults.length
+                        ? parseInt(topicVoteResults[0].votersCount, 10)
+                        : 0;
                     topic.vote.options = {
                         count: options.length,
                         rows: options

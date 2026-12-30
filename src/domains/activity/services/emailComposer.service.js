@@ -31,6 +31,13 @@ module.exports = function (app) {
     const resolveTemplate = mail.resolveTemplate;
     const handleAllPromises = mail.handleAllPromises;
 
+    const renderPlainText = (templateStr, view) => {
+        if (!templateStr) return '';
+        return Mustache.render(templateStr, view, {}, {
+            escape: (value) => String(value).replace(/[\r\n]+/g, ' ')
+        });
+    };
+
     /**
      * Get Topic Member Users, be it directly or through Groups
      *
@@ -309,19 +316,21 @@ module.exports = function (app) {
             const template = resolveTemplate(templateName, toUser.language);
 
             // Handle Partner links
-            // TODO: could use Mu here...
-            const subject = template.translations.INVITE_TOPIC.SUBJECT
-                .replace('{{fromUser.name}}', fromUser.name)
-                .replace('{{topicTitle}}', topic.title ? topic.title : topic.id);
+            const topicObject = topic.toJSON ? topic.toJSON() : { ...topic };
+            const fallbackTitle = template.translations.INVITE_TOPIC?.UNTITLED_TOPIC || 'Untitled topic';
+            const displayTitle = (typeof topic.title === 'string' && topic.title.trim()) ? topic.title : fallbackTitle;
+            const subject = renderPlainText(template.translations.INVITE_TOPIC.SUBJECT, {
+                fromUser,
+                topicTitle: displayTitle
+            });
             const invite = invites.find((i) => { return i.userId === toUser.id });
             const linkViewInvite = urlLib.getFe('/topics/:topicId/invites/users/:inviteId', { // FIXME: Do we want to go through /api/invite/view?
                 inviteId: invite.id,
                 topicId: topic.id
             });
 
-            // In case Topic has no title, just show the full url.
-            topic.title = topic.title ? topic.title : linkViewInvite;
-            topic.status = template.translations[statusKey];
+            topicObject.title = displayTitle;
+            topicObject.status = template.translations[statusKey];
             const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
             const images = [
@@ -337,10 +346,10 @@ module.exports = function (app) {
                 toUser: toUser,
                 message: message,
                 fromUser: fromUser,
-                topic: topic,
+                topic: topicObject,
                 linkViewTopic: linkViewInvite,
                 memberCount: memberCount,
-                latestActivity: moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm'),
+                latestActivity: lastActivity[0]?.createdAt ? moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm') : '',
                 linkToApplication: linkToApplication,
                 provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
                 styles: customStyles,
@@ -448,18 +457,19 @@ module.exports = function (app) {
                 const topicObject = Object.assign({}, topic);
                 if (user.email) {
                     const template = resolveTemplate('inviteTopic', user.language);
-                    // TODO: Could use Mu here....
-                    const subject = template.translations.INVITE_TOPIC.SUBJECT
-                        .replace('{{fromUser.name}}', fromUser.name)
-                        .replace('{{topicTitle}}', topic.title);
+                    const fallbackTitle = template.translations.INVITE_TOPIC?.UNTITLED_TOPIC || 'Untitled topic';
+                    const displayTitle = (typeof topic.title === 'string' && topic.title.trim()) ? topic.title : fallbackTitle;
+                    const subject = renderPlainText(template.translations.INVITE_TOPIC.SUBJECT, {
+                        fromUser,
+                        topicTitle: displayTitle
+                    });
 
                     const linkViewTopic = urlLib.getApi('/api/invite/view', null, {
                         email: user.email,
                         topicId: topic.id
                     });
 
-                    // In case Topic has no title, just show the full url.
-                    topicObject.title = topic.title ? topic.title : linkViewTopic;
+                    topicObject.title = displayTitle;
                     const statusKey = `TXT_TOPIC_STATUS_${topic.status.toUpperCase()}`;
                     topicObject.status = template.translations[statusKey];
                     const images = [
@@ -476,10 +486,10 @@ module.exports = function (app) {
                             toUser: user,
                             fromUser: fromUser,
                             topic: topicObject,
-                            topicTitle: topic.title,
+                            topicTitle: displayTitle,
                             linkViewTopic: linkViewTopic,
                             memberCount: memberCount,
-                            latestActivity: moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm')
+                            latestActivity: lastActivity[0]?.createdAt ? moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm') : ''
                         }
                     );
                     emailOptions.linkedData.translations = template.translations;
@@ -576,18 +586,16 @@ module.exports = function (app) {
             }
 
             const template = resolveTemplate(templateName, toUser.language);
-            // TODO: could use Mu here...
-            const subject = template.translations.INVITE_GROUP.SUBJECT
-                .replace('{{fromUser.name}}', fromUser.name)
-                .replace('{{group.name}}', group.name);
+            const groupObject = group.toJSON ? group.toJSON() : { ...group };
+            const subject = renderPlainText(template.translations.INVITE_GROUP.SUBJECT, {
+                fromUser,
+                group: groupObject
+            });
             const invite = invites.find((i) => { return i.userId === toUser.id });
             const linkViewInvite = urlLib.getFe('/groups/:groupId/invites/users/:inviteId', {
                 inviteId: invite.id,
                 groupId: group.id
             });
-
-            // In case Topic has no title, just show the full url.
-            group.name = group.name ? group.name : linkViewInvite;
 
             const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
@@ -605,9 +613,9 @@ module.exports = function (app) {
                 toUser: toUser,
                 message,
                 fromUser: fromUser,
-                group: group,
+                group: groupObject,
                 memberCount: memberCount,
-                latestActivity: moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm'),
+                latestActivity: lastActivity[0]?.createdAt ? moment(lastActivity[0].createdAt).format('YYYY-MM-DD hh:mm') : '',
                 linkViewGroup: linkViewInvite,
                 linkToApplication: linkToApplication,
                 provider: _.cloneDeep(EMAIL_OPTIONS_DEFAULT.provider),
@@ -681,10 +689,10 @@ module.exports = function (app) {
                 if (user.email) {
                     const template = resolveTemplate('inviteGroup', user.language);
 
-                    // TODO: could use Mu here...
-                    const subject = template.translations.INVITE_GROUP.SUBJECT
-                        .replace('{{fromUser.name}}', fromUser.name)
-                        .replace('{{group.name}}', group.name);
+                    const subject = renderPlainText(template.translations.INVITE_GROUP.SUBJECT, {
+                        fromUser,
+                        group
+                    });
                     const images = [
                         {
                             name: 'Warning.png',
@@ -795,7 +803,8 @@ module.exports = function (app) {
                         type: template.translations.REPORT_COMMENT.REPORT_TYPE[report.type.toUpperCase()],
                         text: report.text
                     },
-                    linkViewTopic: linkViewTopic
+                    linkViewTopic: linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                 }
             );
             emailOptions.images.push(
@@ -856,7 +865,8 @@ module.exports = function (app) {
                                 text: report.text
                             },
                             linkModerate: linkModerate + '?token=' + encodeURIComponent(token),
-                            isUserNotified: commentCreatorInformed
+                            isUserNotified: commentCreatorInformed,
+                            linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                         }
                     );
                     emailOptions.images.push(
@@ -950,7 +960,8 @@ module.exports = function (app) {
                         type: template.translations.REPORT_COMMENT.REPORT_TYPE[report.type.toUpperCase()],
                         text: report.text
                     },
-                    linkViewTopic: linkViewTopic
+                    linkViewTopic: linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                 }
             );
             emailOptions.images.push(
@@ -1018,7 +1029,8 @@ module.exports = function (app) {
                                 text: report.text
                             },
                             linkModerate: linkModerate + '?token=' + encodeURIComponent(token),
-                            isUserNotified: commentCreatorInformed
+                            isUserNotified: commentCreatorInformed,
+                            linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                         }
                     );
                     emailOptions.images.push(
@@ -1110,7 +1122,8 @@ module.exports = function (app) {
                         type: template.translations.REPORT_COMMENT.REPORT_TYPE[report.type.toUpperCase()],
                         text: report.text
                     },
-                    linkViewTopic: linkViewTopic
+                    linkViewTopic: linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                 }
             );
             emailOptions.images.push(
@@ -1175,7 +1188,8 @@ module.exports = function (app) {
                                 text: report.text
                             },
                             linkModerate: linkModerate + '?token=' + encodeURIComponent(token),
-                            isUserNotified: ideaAuthorInformed
+                            isUserNotified: ideaAuthorInformed,
+                            linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
                         }
                     );
                     emailOptions.images.push(
@@ -1189,6 +1203,255 @@ module.exports = function (app) {
                     promisesToResolve.push(promiseModeratorEmail);
                 }
             });
+        }
+
+        return handleAllPromises(promisesToResolve);
+    };
+
+    const _sendIdeaReportModerate = async (ideaId, report) => {
+        const [ideaInfo] = await db
+            .query(
+                `
+                    SELECT
+                        i."id" as "idea.id",
+                        i."statement" as "idea.statement",
+                        i."description" as "idea.description",
+                        i."updatedAt" as "idea.updatedAt",
+                        u."id" as "idea.author.id",
+                        u."name" as "idea.author.name",
+                        u."email" as "idea.author.email",
+                        u."language" as "idea.author.language",
+                        t."id" as "topic.id",
+                        i."ideationId" as "ideation.id",
+                        t."title" as "topic.title"
+                    FROM "Ideas" i
+                        JOIN "TopicIdeations" ti ON ti."ideationId" = i."ideationId"
+                        JOIN "Topics" t ON (t.id = ti."topicId")
+                        LEFT JOIN "Users" u ON (u.id = i."authorId")
+                    WHERE i."id" = :ideaId
+                `,
+                {
+                    replacements: {
+                        ideaId
+                    },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
+
+        if (!ideaInfo) {
+            return { done: [], errors: [] };
+        }
+
+        const linkViewTopic = urlLib.getFe('/topics/:topicId/ideation/:ideationId/ideas/:ideaId', {
+            topicId: ideaInfo.topic.id,
+            ideationId: ideaInfo.ideation.id,
+            ideaId: ideaInfo.idea.id
+        });
+        const reasonTypeKey = report?.type ? String(report.type).toUpperCase() : '';
+        const promisesToResolve = [];
+
+        if (ideaInfo.idea?.author?.email) {
+            const template = resolveTemplate('reportIdeaModerateCreator', ideaInfo.idea.author.language || 'en');
+            const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+            const emailOptions = Object.assign(
+                _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                {
+                    subject: handleTranslation(template.translations, 'REPORT_IDEA_MODERATE_CREATOR.SUBJECT'),
+                    to: ideaInfo.idea.author.email,
+                    idea: ideaInfo.idea,
+                    topic: ideaInfo.topic,
+                    toUser: ideaInfo.idea.author,
+                    report: {
+                        moderatedReasonType,
+                        moderatedReasonText: report?.text || ''
+                    },
+                    linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                }
+            );
+            emailOptions.images.push(
+                {
+                    name: 'icon_ideation.png',
+                    file: path.join(templateRoot, 'images/Ideation.png')
+                }
+            );
+            emailOptions.linkedData.translations = template.translations;
+            promisesToResolve.push(emailClient.sendString(template.body, emailOptions));
+        } else {
+            logger.info('Idea moderated, skipping creator e-mail as idea author has no email', ideaId);
+        }
+
+        const reporterId = report?.creatorId;
+        if (reporterId && reporterId !== ideaInfo.idea?.author?.id) {
+            const reporter = await User.findOne({
+                where: { id: reporterId },
+                attributes: ['id', 'name', 'email', 'language'],
+                raw: true
+            });
+            if (reporter?.email) {
+                const template = resolveTemplate('reportIdeaModerateReporter', reporter.language || 'en');
+                const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+                const reporterEmailOptions = Object.assign(
+                    _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                    {
+                        subject: handleTranslation(template.translations, 'REPORT_IDEA_MODERATE_REPORTER.SUBJECT'),
+                        to: reporter.email,
+                        idea: ideaInfo.idea,
+                        topic: ideaInfo.topic,
+                        userReporter: reporter,
+                        report: {
+                            id: report?.id || '',
+                            moderatedReasonType,
+                            moderatedReasonText: report?.text || ''
+                        },
+                        linkViewTopic,
+                        linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                    }
+                );
+                reporterEmailOptions.images.push(
+                    {
+                        name: 'icon_ideation.png',
+                        file: path.join(templateRoot, 'images/Ideation.png')
+                    }
+                );
+                reporterEmailOptions.linkedData.translations = template.translations;
+                promisesToResolve.push(emailClient.sendString(template.body, reporterEmailOptions));
+            }
+        }
+
+        if (!promisesToResolve.length) {
+            return { done: [], errors: [] };
+        }
+
+        return handleAllPromises(promisesToResolve);
+    };
+
+    const _sendCommentReportModerate = async (commentId, report) => {
+        const [commentInfo] = await db
+            .query(
+                `
+                    SELECT
+                        c."id" as "comment.id",
+                        c."subject" as "comment.subject",
+                        c."text" as "comment.text",
+                        u."id" as "comment.creator.id",
+                        u."name" as "comment.creator.name",
+                        u."email" as "comment.creator.email",
+                        u."language" as "comment.creator.language",
+                        COALESCE(td."topicId", ti."topicId") as "topic.id",
+                        COALESCE(t_disc."title", t_idea."title") as "topic.title",
+                        i."ideationId" as "ideation.id",
+                        i."id" as "idea.id"
+                    FROM "Comments" c
+                        LEFT JOIN "Users" u ON (u.id = c."creatorId")
+                        LEFT JOIN "DiscussionComments" dc ON (dc."commentId" = c.id)
+                        LEFT JOIN "TopicDiscussions" td ON (td."discussionId" = dc."discussionId")
+                        LEFT JOIN "Topics" t_disc ON (t_disc.id = td."topicId")
+                        LEFT JOIN "IdeaComments" ic ON (ic."commentId" = c.id)
+                        LEFT JOIN "Ideas" i ON (i.id = ic."ideaId")
+                        LEFT JOIN "TopicIdeations" ti ON (ti."ideationId" = i."ideationId")
+                        LEFT JOIN "Topics" t_idea ON (t_idea.id = ti."topicId")
+                    WHERE c.id = :commentId
+                `,
+                {
+                    replacements: { commentId },
+                    type: db.QueryTypes.SELECT,
+                    raw: true,
+                    nest: true
+                }
+            );
+
+        if (!commentInfo || !commentInfo.topic?.id) {
+            logger.info('Comment moderated, skipping e-mail as comment topic could not be resolved', commentId);
+            return { done: [], errors: [] };
+        }
+
+        const linkViewTopic = commentInfo.idea?.id && commentInfo.ideation?.id
+            ? urlLib.getFe('/topics/:topicId/ideation/:ideationId/ideas/:ideaId', {
+                topicId: commentInfo.topic.id,
+                ideationId: commentInfo.ideation.id,
+                ideaId: commentInfo.idea.id
+            })
+            : urlLib.getFe('/topics/:topicId', { topicId: commentInfo.topic.id });
+
+        const reasonTypeKey = report?.type ? String(report.type).toUpperCase() : '';
+        const promisesToResolve = [];
+
+        if (commentInfo.comment?.creator?.email) {
+            const template = resolveTemplate('reportCommentModerateCreator', commentInfo.comment.creator.language || 'en');
+            const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+            const emailOptions = Object.assign(
+                _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                {
+                    subject: handleTranslation(template.translations, 'REPORT_COMMENT_MODERATE_CREATOR.SUBJECT'),
+                    to: commentInfo.comment.creator.email,
+                    comment: commentInfo.comment,
+                    topic: commentInfo.topic,
+                    toUser: commentInfo.comment.creator,
+                    report: {
+                        moderatedReasonType,
+                        moderatedReasonText: report?.text || ''
+                    },
+                    linkViewTopic,
+                    linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                }
+            );
+            emailOptions.images.push(
+                {
+                    name: 'icon_argument.png',
+                    file: path.join(templateRoot, 'images/Discussions.png')
+                }
+            );
+            emailOptions.linkedData.translations = template.translations;
+            promisesToResolve.push(emailClient.sendString(template.body, emailOptions));
+        }
+
+        const reporterId = report?.creatorId;
+        if (reporterId && reporterId !== commentInfo.comment?.creator?.id) {
+            const reporter = await User.findOne({
+                where: { id: reporterId },
+                attributes: ['id', 'name', 'email', 'language'],
+                raw: true
+            });
+            if (reporter?.email) {
+                const template = resolveTemplate('reportCommentModerateReporter', reporter.language || 'en');
+                const moderatedReasonType = template.translations.REPORT_COMMENT?.REPORT_TYPE?.[reasonTypeKey] || report?.type || '';
+
+                const reporterEmailOptions = Object.assign(
+                    _.cloneDeep(EMAIL_OPTIONS_DEFAULT),
+                    {
+                        subject: handleTranslation(template.translations, 'REPORT_COMMENT_MODERATE_REPORTER.SUBJECT'),
+                        to: reporter.email,
+                        comment: commentInfo.comment,
+                        topic: commentInfo.topic,
+                        userReporter: reporter,
+                        report: {
+                            id: report?.id || '',
+                            moderatedReasonType,
+                            moderatedReasonText: report?.text || ''
+                        },
+                        linkViewTopic,
+                        linkViewModerationGuidelines: config.email.linkViewModerationGuidelines
+                    }
+                );
+                reporterEmailOptions.images.push(
+                    {
+                        name: 'icon_argument.png',
+                        file: path.join(templateRoot, 'images/Discussions.png')
+                    }
+                );
+                reporterEmailOptions.linkedData.translations = template.translations;
+                promisesToResolve.push(emailClient.sendString(template.body, reporterEmailOptions));
+            }
+        }
+
+        if (!promisesToResolve.length) {
+            return { done: [], errors: [] };
         }
 
         return handleAllPromises(promisesToResolve);
@@ -1372,7 +1635,7 @@ module.exports = function (app) {
         const sendEmailPromiseses = [];
 
         // 2.1 To the User (reporter) who reported the topic - https://app.citizenos.com/en/topics/ac8b66a4-ca56-4d02-8406-5e19da73d7ce
-        if (userReporter.email) {
+        if (userReporter?.email) {
             const sendReporterEmail = async () => {
                 const template = resolveTemplate('reportTopicModerateReporter', userReporter.language);
                 const subject = template.translations.REPORT_TOPIC_MODERATE_REPORTER.SUBJECT
@@ -1407,7 +1670,7 @@ module.exports = function (app) {
             };
             sendEmailPromiseses.push(sendReporterEmail());
         } else {
-            logger.info('Could not send e-mail to Topic reporter because e-mail address does not exist', userReporter.id);
+            logger.info('Could not send e-mail to Topic reporter because e-mail address does not exist', userReporter?.id);
         }
 
         // 2.2 To admin/edit Members of the topic - https://app.citizenos.com/en/topics/ac8b66a4-ca56-4d02-8406-5e19da73d7ce?argumentsPage=1
@@ -1637,8 +1900,8 @@ module.exports = function (app) {
     }
     const _sendTopicNotification = async (notification, users) => {
         const promisesToResolve = [];
-        let isVisible = true;
-        let linkViewTopic = urlLib.getFe('/topics/:topicId', { topicId: notification.topicIds[0] });
+        const hasTopicId = Boolean(notification.topicIds?.length && notification.topicIds[0]);
+        let isVisible = hasTopicId;
         let groupLink;
         if (notification.groupIds?.length) {
             const group = await Group.findOne({
@@ -1652,13 +1915,16 @@ module.exports = function (app) {
                 notification.values.groupName = group.name;
             }
         }
+        let linkViewTopic = hasTopicId
+            ? urlLib.getFe('/topics/:topicId', { topicId: notification.topicIds[0] })
+            : (groupLink || urlLib.getFe('/'));
         const linkGeneralNotificationSettings = `${urlLib.getFe('/account')}#notifications`;
-        const linkTopicNotificationSettings = `${linkViewTopic}?notificationSettings`;
-        if (['Comment', 'CommentVote'].indexOf(notification.data.object['@type']) > -1) {
+        const linkTopicNotificationSettings = hasTopicId ? `${linkViewTopic}?notificationSettings` : linkGeneralNotificationSettings;
+        if (hasTopicId && ['Comment', 'CommentVote'].indexOf(notification.data.object?.['@type']) > -1) {
             linkViewTopic += `?commentId=${notification.data.object.commentId || notification.data.object.id}`;
         }
 
-        if (notification.data.type === 'Delete' && notification.data.object['@type'] === 'Topic') {
+        if (notification.data.type === 'Delete' && notification.data.object?.['@type'] === 'Topic') {
             isVisible = false;
         }
         users.forEach((user) => {
@@ -1668,13 +1934,33 @@ module.exports = function (app) {
             for (const [key, value] of Object.entries(notification.values)) {
                 translateValues[key] = handleTranslation(template.translations, value) || value;
             }
-            notificationText += Mustache.render(handleTranslation(template.translations, notification.string), translateValues);
+            const mainTemplate = handleTranslation(template.translations, notification.string);
+            if (mainTemplate) {
+                notificationText += Mustache.render(mainTemplate, translateValues);
+            }
             if (notification.values.groupItems && Object.keys(notification.values.groupItems).length > 1) {
-                for (const field of Object.keys(notification.values.groupItems)) {
-                    translateValues.fieldName = handleTranslation(template.translations, field);
-                    const string = notification.string.replace('_USERACTIVITYGROUP', '');
-                    notificationText += '<p>' + Mustache.render(handleTranslation(template.translations, string), translateValues) + '</p>';
+                const baseString = notification.string.replace(/_USERACTIVITYGROUP$/, '');
+                for (const [field, fieldChange] of Object.entries(notification.values.groupItems)) {
+                    const fallbackField = field.split('_').pop().toLowerCase();
+                    const itemValues = {
+                        ...translateValues,
+                        fieldName: handleTranslation(template.translations, field) || fallbackField,
+                        previousValue: handleTranslation(template.translations, fieldChange?.previousValue) || fieldChange?.previousValue,
+                        newValue: handleTranslation(template.translations, fieldChange?.newValue) || fieldChange?.newValue
+                    };
+                    const statusString = `${baseString}_STATUS`;
+                    const itemKey = (field === 'NOTIFICATIONS.NOTIFICATION_TOPIC_FIELD_STATUS' && handleTranslation(template.translations, statusString))
+                        ? statusString
+                        : baseString;
+                    const itemTemplate = handleTranslation(template.translations, itemKey);
+                    if (itemTemplate) {
+                        notificationText += '<p>' + Mustache.render(itemTemplate, itemValues) + '</p>';
+                    }
                 }
+            }
+            if (!notificationText || !notificationText.trim()) {
+                logger.warn('Skipping empty topic notification email for string:', notification.string);
+                return;
             }
             const images = [
                 {
@@ -1685,7 +1971,7 @@ module.exports = function (app) {
             const emailOptions = Object.assign(
                 _.cloneDeep(EMAIL_OPTIONS_DEFAULT), // Deep clone to guarantee no funky business messing with the class level defaults, cant use Object.assign({}.. as this is not a deep clone.
                 {
-                    subject: Mustache.render(handleTranslation(template.translations, 'NOTIFICATIONS.SUBJECT'), translateValues),
+                    subject: renderPlainText(handleTranslation(template.translations, 'NOTIFICATIONS.SUBJECT'), translateValues),
                     to: user.email,
                     toUser: user,
                     images,
@@ -1943,9 +2229,12 @@ module.exports = function (app) {
 
             const template = resolveTemplate(templateName, toUser.language);
 
-            const subject = Mustache.render(handleTranslation(template.translations, 'REQUEST_ADD_TOPIC_TO_GROUP.SUBJECT'), { group });
-            // In case Topic has no title, just show the full url.
-            topic.title = topic.title ? topic.title : linkViewTopic;
+            const subject = renderPlainText(handleTranslation(template.translations, 'REQUEST_ADD_TOPIC_TO_GROUP.SUBJECT'), { group });
+            const topicObject = topic.toJSON ? topic.toJSON() : { ...topic };
+            // In case Topic has no title, just show fallback.
+            topicObject.title = (typeof topic.title === 'string' && topic.title.trim())
+                ? topic.title
+                : (template.translations.INVITE_TOPIC?.UNTITLED_TOPIC || 'Untitled topic');
 
             const linkedData = _.cloneDeep(EMAIL_OPTIONS_DEFAULT.linkedData);
             linkedData.translations = template.translations;
@@ -1977,7 +2266,7 @@ module.exports = function (app) {
                 group: group,
                 level: template.translations['TXT_TOPIC_LEVELS_' + request.level.toUpperCase()],
                 visibility: handleTranslation(template.translations, 'TXT_TOPIC_VISIBILITY_' + topic.visibility.toUpperCase()),
-                topic: topic,
+                topic: topicObject,
                 message: request.text,
                 linkAcceptTopic: linkAcceptTopic + '?token=' + encodeURIComponent(token),
                 linkRejectTopic: linkRejectTopic + '?token=' + encodeURIComponent(token),
@@ -2008,8 +2297,10 @@ module.exports = function (app) {
         sendTopicReportResolve: _sendTopicReportResolve,
         sendGroupMemberUserCreate: _sendGroupMemberUserCreate,
         sendCommentReport: _sendCommentReport,
+        sendCommentReportModerate: _sendCommentReportModerate,
         sendIdeaCommentReport: _sendIdeaCommentReport,
         sendIdeaReport: _sendIdeaReport,
+        sendIdeaReportModerate: _sendIdeaReportModerate,
         sendHelpRequest: _sendHelpRequest,
         sendVoteReminder: _sendVoteReminder,
         sendTopicNotification: _sendTopicNotification,

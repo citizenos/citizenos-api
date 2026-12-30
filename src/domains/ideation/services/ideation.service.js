@@ -614,7 +614,7 @@ module.exports = function (app) {
             ideation.topicId = topicId;
             await cosActivities.updateActivity(
                 ideation,
-                oldIdeation,
+                ideation.Topics?.[0] || oldIdeation,
                 { type: 'User', id: actorId, ip: activityContext?.ip },
                 activityContext?.path,
                 t
@@ -1008,19 +1008,13 @@ module.exports = function (app) {
                 err.status = 404;
                 throw err;
             }
-            if (folder.creatorId !== actorId) {
-                const err = new Error('Forbidden');
-                err.status = 403;
-                throw err;
-            }
 
-            const oldFolder = Folder.build(folder.toJSON());
             Object.assign(folder, data);
             folder.topicId = topicId;
 
             await cosActivities.updateActivity(
                 folder,
-                oldFolder,
+                null,
                 { type: 'User', id: actorId, ip: activityContext?.ip },
                 activityContext?.path,
                 t
@@ -1058,11 +1052,6 @@ module.exports = function (app) {
             if (!folder) {
                 const err = new Error('Folder not found');
                 err.status = 404;
-                throw err;
-            }
-            if (folder.creatorId !== actorId) {
-                const err = new Error('Forbidden');
-                err.status = 403;
                 throw err;
             }
 
@@ -1114,6 +1103,8 @@ module.exports = function (app) {
                 });
 
                 if (created) {
+                    folder.topicId = topicId;
+                    folderIdea.topicId = topicId;
                     await cosActivities.addActivity(
                         folderIdea,
                         { type: 'User', id: actorId, ip: activityContext?.ip },
@@ -1163,6 +1154,7 @@ module.exports = function (app) {
             }
             const folder = idea.Folders[0];
             const folderIdea = folder.FolderIdea;
+            idea.topicId = topicId;
 
             await cosActivities.deleteActivity(
                 idea,
@@ -1270,6 +1262,7 @@ module.exports = function (app) {
                 i.demographics as "Demographics",
                 i.status as "Status",
                 iv."count" as "Likes",
+                COALESCE(ic."count", 0) as "Replies",
                 f.folders as "Folders"
             FROM "Ideas" i
             LEFT JOIN "Users" u ON u.id = i."authorId"
@@ -1281,6 +1274,14 @@ module.exports = function (app) {
                 WHERE value > 0
                 GROUP BY "ideaId"
             ) iv ON iv."ideaId" = i.id
+            LEFT JOIN (
+                SELECT
+                    ic."ideaId",
+                    COUNT(ic."commentId") as count
+                FROM "IdeaComments" ic
+                JOIN "Comments" c ON c.id = ic."commentId" AND c."deletedAt" IS NULL
+                GROUP BY ic."ideaId"
+            ) ic ON ic."ideaId" = i.id
             LEFT JOIN (
                 SELECT
                     fi."ideaId",
@@ -1422,7 +1423,8 @@ module.exports = function (app) {
                     i."id" as "idea.id",
                     i."updatedAt" as "idea.updatedAt",
                     r."id" as "report.id",
-                    r."createdAt" as "report.createdAt"
+                    r."createdAt" as "report.createdAt",
+                    r."creatorId" as "report.creatorId"
                 FROM "IdeaReports" ir
                 LEFT JOIN "Reports" r ON (r.id = ir."reportId")
                 LEFT JOIN "Ideas" i ON (i.id = ir."ideaId")
@@ -1501,11 +1503,32 @@ module.exports = function (app) {
                 t
             );
 
-            return true;
+            return {
+                notifyModeration: Boolean(ideaInstance.authorId || report.creatorId),
+                ideaId,
+                report: {
+                    ...data,
+                    id: report.id,
+                    createdAt: report.createdAt,
+                    creatorId: report.creatorId
+                }
+            };
         };
 
-        if (transaction) return await work(transaction);
-        return await activityLogService.withTransaction(work);
+        const result = transaction ? await work(transaction) : await activityLogService.withTransaction(work);
+
+        if (result?.notifyModeration && !transaction) {
+            const emailLib = app.get('email');
+            if (emailLib && typeof emailLib.sendIdeaReportModerate === 'function') {
+                try {
+                    await emailLib.sendIdeaReportModerate(result.ideaId, result.report);
+                } catch (emailErr) {
+                    app.get('logger')?.error('Failed to send idea moderation email:', emailErr);
+                }
+            }
+        }
+
+        return true;
     };
 
     /**

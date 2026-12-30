@@ -80,6 +80,14 @@ module.exports = function createTopicPreferencesService (app, { getById, addUser
         let title = search;
         let where = `t."deletedAt" IS NULL
                     AND t.title IS NOT NULL
+                    AND t.status NOT IN ('closed', 'draft')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM "TopicReports" tr
+                        WHERE tr."topicId" = t.id
+                            AND tr."moderatedAt" IS NOT NULL
+                            AND tr."resolvedAt" IS NULL
+                            AND tr."deletedAt" IS NULL
+                    )
                     AND COALESCE(tmup.level, tmgp.level, 'none')::"enum_TopicMemberUsers_level" > 'none' `;
         if (title) {
             title = `%${search}%`;
@@ -95,6 +103,7 @@ module.exports = function createTopicPreferencesService (app, { getById, addUser
                 SELECT
                      t.id AS "topicId",
                      t.title,
+                     t.status,
                      t."sourcePartnerId",
                      t."sourcePartnerObjectId",
                      usn."allowNotifications",
@@ -115,6 +124,7 @@ module.exports = function createTopicPreferencesService (app, { getById, addUser
                         gm."userId",
                         MAX(tmg.level)::text AS level
                     FROM "TopicMemberGroups" tmg
+                        JOIN "Groups" g ON (g.id = tmg."groupId" AND g."deletedAt" IS NULL)
                         LEFT JOIN "GroupMemberUsers" gm ON (tmg."groupId" = gm."groupId")
                     WHERE tmg."deletedAt" IS NULL
                     AND gm."deletedAt" IS NULL

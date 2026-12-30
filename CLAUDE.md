@@ -22,7 +22,7 @@ NODE_ENV=test NODE_TLS_REJECT_UNAUTHORIZED=0 ./node_modules/.bin/mocha --ui tdd 
 
 CI & containers:
 - `.github/workflows/ci.yml` runs `npx eslint . --max-warnings=0` and core Mocha regression/unit suites against PostgreSQL 15 + Redis 7 services.
-- `Dockerfile` targets `node:24-slim` (`NODE_ENV=production`, non-root `node` user, native `7zip`, `HEALTHCHECK`) alongside `docker-compose.yml`.
+- `Dockerfile` targets `node:26-slim` (`NODE_ENV=production`, non-root `node` user, native `7zip`, `HEALTHCHECK`) alongside `docker-compose.yml`.
 
 ## Architecture
 

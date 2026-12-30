@@ -197,12 +197,15 @@ module.exports = function createActivityService (app, deps = {}) {
         )
     )`;
 
-    const buildBranchFilterSql = function (filters, userId) {
+    const EXCLUDE_OWN_REACTIONS_SQL = `AND NOT (a."actorType" = 'User' AND a."actorId" = :userId::text AND COALESCE(a.data#>>'{object, @type}', '') IN ('CommentVote', 'IdeaVote'))`;
+
+    const buildBranchFilterSql = function (filters, userId, excludeOwnReactions = Boolean(userId)) {
+        const ownReactionsSql = (userId && excludeOwnReactions) ? ` ${EXCLUDE_OWN_REACTIONS_SQL}` : '';
         if (filters.length) {
-            return `AND (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters)) ${FEED_VISIBLE_SQL}`;
+            return `AND (a.data#>>'{object, @type}' IN (:filters) OR a.data#>>'{object, 0, @type}' IN (:filters)) ${FEED_VISIBLE_SQL}${ownReactionsSql}`;
         }
         if (userId) {
-            return `AND (a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text)) ${FEED_VISIBLE_SQL}`;
+            return `AND (a.data#>>'{object, @type}' <> 'UserNotificationSettings' OR (a.data#>>'{object, @type}' = 'UserNotificationSettings' AND a.data#>>'{object, "userId"}' = :userId::text)) ${FEED_VISIBLE_SQL}${ownReactionsSql}`;
         }
         return `AND COALESCE(a.data#>>'{object, @type}', '') <> 'UserNotificationSettings' ${FEED_VISIBLE_SQL}`;
     };
@@ -515,6 +518,9 @@ module.exports = function createActivityService (app, deps = {}) {
                             if (activity.data[field].level) {
                                 object.level = activity.data[field].level;
                             }
+                            if (activity.data[field].inviteId) {
+                                object.inviteId = activity.data[field].inviteId;
+                            }
 
                             delete object.email;
                             delete object.imageUrl;
@@ -765,11 +771,13 @@ module.exports = function createActivityService (app, deps = {}) {
                         WHERE ${visibilityCondition}
                             a."topicIds" @> ARRAY[:topicId::text]
                             AND a.id <> :lastViewId::uuid
-                            AND a."updatedAt" > :lastViewedAt::timestamptz;`,
+                            AND a."updatedAt" > :lastViewedAt::timestamptz
+                            ${EXCLUDE_OWN_REACTIONS_SQL};`,
                         {
                             replacements: {
                                 visibility,
                                 topicId,
+                                userId,
                                 lastViewId: lastView.id,
                                 lastViewedAt: lastView.updatedAt
                             },
@@ -808,13 +816,15 @@ module.exports = function createActivityService (app, deps = {}) {
                         FROM "Activities" a
                         WHERE a."userIds" @> ARRAY[:userId::text]
                             AND a.id <> :lastViewId::uuid
-                            AND a."updatedAt" > :lastViewedAt::timestamptz`,
+                            AND a."updatedAt" > :lastViewedAt::timestamptz
+                            ${EXCLUDE_OWN_REACTIONS_SQL}`,
                         `SELECT a.id
                         FROM "Activities" a
                         WHERE a."actorType" = 'User'
                             AND a."actorId" = :userId::text
                             AND a.id <> :lastViewId::uuid
-                            AND a."updatedAt" > :lastViewedAt::timestamptz`
+                            AND a."updatedAt" > :lastViewedAt::timestamptz
+                            ${EXCLUDE_OWN_REACTIONS_SQL}`
                     ];
 
                     if (scope.topicIds.length > 0) {
@@ -823,7 +833,8 @@ module.exports = function createActivityService (app, deps = {}) {
                             FROM "Activities" a
                             WHERE a."topicIds" && ARRAY[:topicIds]::text[]
                                 AND a.id <> :lastViewId::uuid
-                                AND a."updatedAt" > :lastViewedAt::timestamptz`
+                                AND a."updatedAt" > :lastViewedAt::timestamptz
+                                ${EXCLUDE_OWN_REACTIONS_SQL}`
                         );
                     }
 
@@ -833,7 +844,8 @@ module.exports = function createActivityService (app, deps = {}) {
                             FROM "Activities" a
                             WHERE a."groupIds" && ARRAY[:groupIds]::text[]
                                 AND a.id <> :lastViewId::uuid
-                                AND a."updatedAt" > :lastViewedAt::timestamptz`
+                                AND a."updatedAt" > :lastViewedAt::timestamptz
+                                ${EXCLUDE_OWN_REACTIONS_SQL}`
                         );
                     }
 
@@ -891,7 +903,8 @@ module.exports = function createActivityService (app, deps = {}) {
             const branchLimit = limit + offset;
             const include = normalizeIncludeList(req, visibility);
             const filters = normalizeFiltersList(req);
-            const branchFilterSql = buildBranchFilterSql(filters, userId);
+            const isOnlySelf = include.length === 1 && include[0] === 'self';
+            const branchFilterSql = buildBranchFilterSql(filters, userId, Boolean(userId) && !isOnlySelf);
 
             let topicIds = [];
             let groupIds = [];
@@ -1155,11 +1168,13 @@ module.exports = function createActivityService (app, deps = {}) {
                         WHERE ${visibilityCondition}
                             a."groupIds" @> ARRAY[:groupId::text]
                             AND a.id <> :lastViewId::uuid
-                            AND a."updatedAt" > :lastViewedAt::timestamptz;`,
+                            AND a."updatedAt" > :lastViewedAt::timestamptz
+                            ${EXCLUDE_OWN_REACTIONS_SQL};`,
                         {
                             replacements: {
                                 visibility,
                                 groupId,
+                                userId,
                                 lastViewId: lastView.id,
                                 lastViewedAt: lastView.updatedAt
                             },

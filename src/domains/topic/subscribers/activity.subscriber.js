@@ -13,9 +13,30 @@ module.exports = function registerTopicActivitySubscriber(app) {
     const Topic = app.get('models')?.Topic;
     const logger = app.get('logger');
 
+    const IGNORED_OBJECT_TYPES = new Set([
+        'UserNotificationSettings',
+        'TopicInviteUser',
+        'TopicReport',
+        'CommentReport',
+        'IdeaReport',
+        'TopicMemberUser',
+        'TopicMemberGroup'
+    ]);
+
     return eventBus.subscribe('activity.recorded', async (envelope) => {
         const topicIds = envelope?.payload?.topicIds;
         if (!Topic || !Array.isArray(topicIds) || !topicIds.length) {
+            return;
+        }
+
+        const data = envelope?.payload?.data;
+        if (data?.type === 'Leave') {
+            return;
+        }
+        const objectType = Array.isArray(data?.object)
+            ? data.object[0]?.['@type']
+            : data?.object?.['@type'];
+        if (objectType && IGNORED_OBJECT_TYPES.has(objectType)) {
             return;
         }
 
@@ -28,7 +49,8 @@ module.exports = function registerTopicActivitySubscriber(app) {
                 {
                     where: {
                         id: topicIds
-                    }
+                    },
+                    silent: true
                 }
             );
         } catch (err) {
