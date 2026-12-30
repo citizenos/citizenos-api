@@ -84,7 +84,7 @@
     "stream_upload": "0.2.0",
     "superagent": "10.4.2",
     "swagger-ui-express": "5.0.1",
-    "undersign": "git+https://github.com/moll/js-undersign#6b87bf5bec41c74e05a0df2b0c9d4b7359c73946",
+    "undersign": "git+https://github.com/citizenos/js-undersign#f47d2ecfd674e582981e1edad046e09418a16f11",
     "uuid": "14.0.3",
     "validator": "13.15.35"
   },

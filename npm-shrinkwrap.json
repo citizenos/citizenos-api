@@ -71,7 +71,7 @@
         "stream_upload": "0.2.0",
         "superagent": "10.4.2",
         "swagger-ui-express": "5.0.1",
-        "undersign": "git+https://github.com/moll/js-undersign#6b87bf5bec41c74e05a0df2b0c9d4b7359c73946",
+        "undersign": "git+https://github.com/citizenos/js-undersign#f47d2ecfd674e582981e1edad046e09418a16f11",
         "uuid": "14.0.3",
         "validator": "13.15.35"
       },
@@ -2734,14 +2734,6 @@
         "node": ">= 0.8"
       }
     },
-    "node_modules/encoding": {
-      "version": "0.1.13",
-      "resolved": "https://registry.npmjs.org/encoding/-/encoding-0.1.13.tgz",
-      "integrity": "sha512-ETBauow1T35Y/WZMkio9jiM0Z5xjHHmJ4XmjZOq1l/dXz3lr2sRn87nJy20RupqSh1F2m3HHPSp8ShIPQJrJ3A==",
-      "dependencies": {
-        "iconv-lite": "^0.6.2"
-      }
-    },
     "node_modules/encoding-sniffer": {
       "version": "0.2.1",
       "resolved": "https://registry.npmjs.org/encoding-sniffer/-/encoding-sniffer-0.2.1.tgz",
@@ -2778,17 +2770,6 @@
       },
       "engines": {
         "node": ">=18"
-      }
-    },
-    "node_modules/encoding/node_modules/iconv-lite": {
-      "version": "0.6.3",
-      "resolved": "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.6.3.tgz",
-      "integrity": "sha512-4fCk79wshMdzMp2rH06qWrJE4iolqLhCUH+OiuIgU++RB0+94NlDL81atO7GX55uUKueo0txHNtvEyI6D7WdMw==",
-      "dependencies": {
-        "safer-buffer": ">= 2.1.2 < 3.0.0"
-      },
-      "engines": {
-        "node": ">=0.10.0"
       }
     },
     "node_modules/end-of-stream": {
@@ -3499,19 +3480,6 @@
       },
       "engines": {
         "node": ">=0.4.0"
-      }
-    },
-    "node_modules/fetch-off": {
-      "version": "1.5.0",
-      "resolved": "https://registry.npmjs.org/fetch-off/-/fetch-off-1.5.0.tgz",
-      "integrity": "sha512-GoJG1Zs1Odt2hteDIer+Mi8DTm0HqrHwllzBXpsOuUEPkyur6hbGQb8Zir9axp7kMkTYIe9jT+xCf4na8ES1zQ==",
-      "dependencies": {
-        "lazy-object": ">= 1 < 2",
-        "node-fetch": ">= 1.3.0 < 2",
-        "oolong": ">= 1 < 2"
-      },
-      "engines": {
-        "node": ">= 4"
       }
     },
     "node_modules/fflate": {
@@ -6033,23 +6001,6 @@
         "node": ">=20"
       }
     },
-    "node_modules/node-fetch": {
-      "version": "1.7.3",
-      "resolved": "https://registry.npmjs.org/node-fetch/-/node-fetch-1.7.3.tgz",
-      "integrity": "sha512-NhZ4CsKx7cYm2vSrBAr2PvFOe6sWDf0UYLRqA6svUYg7+/TSfVAu49jYC4BvQ4Sms9SZgdqGBgroqfDhJdTyKQ==",
-      "dependencies": {
-        "encoding": "^0.1.11",
-        "is-stream": "^1.0.1"
-      }
-    },
-    "node_modules/node-fetch/node_modules/is-stream": {
-      "version": "1.1.0",
-      "resolved": "https://registry.npmjs.org/is-stream/-/is-stream-1.1.0.tgz",
-      "integrity": "sha512-uQPm8kcs47jx38atAcWTVxyltQYoPT68y9aWYdV6yWXSyW8mzSat0TL6CiWdZeCdF3KrAvpVtnHbTv4RN+rqdQ==",
-      "engines": {
-        "node": ">=0.10.0"
-      }
-    },
     "node_modules/node-nailgun-client": {
       "version": "0.1.2",
       "resolved": "https://registry.npmjs.org/node-nailgun-client/-/node-nailgun-client-0.1.2.tgz",
@@ -8117,8 +8068,9 @@
       "license": "BSD-3-Clause"
     },
     "node_modules/undersign": {
-      "version": "0.1.337",
-      "resolved": "git+ssh://git@github.com/moll/js-undersign.git#6b87bf5bec41c74e05a0df2b0c9d4b7359c73946",
+      "version": "0.2.0",
+      "resolved": "git+ssh://git@github.com/citizenos/js-undersign.git#f47d2ecfd674e582981e1edad046e09418a16f11",
+      "integrity": "sha512-oLgNYXnt//jWATzekvxYUOAHeZRyUzBrV9r57BKM2/D3i1WXWcFba/KE+wq4keaXMZZB+6QvN2baUuNfkMYdPQ==",
       "dependencies": {
         "asn1.js": "^5",
         "asn1.js-rfc2560": "^5.0.1",
@@ -8130,7 +8082,6 @@
         "fetch-defaults": "^1",
         "fetch-error": "^1",
         "fetch-jsonify": "^1",
-        "fetch-off": "^1.4.0",
         "fetch-parse": "^1",
         "fetch-throw": "^1",
         "hugml": "^1.1.1",
@@ -8146,6 +8097,9 @@
       },
       "bin": {
         "hades": "bin/hades"
+      },
+      "engines": {
+        "node": ">=18.0.0"
       }
     },
     "node_modules/undersign/node_modules/ansi-regex": {
