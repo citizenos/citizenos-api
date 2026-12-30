@@ -413,7 +413,7 @@ module.exports = function createActivityService (app, deps = {}) {
         return includedSql.join(' UNION ');
     };
 
-    const parseActivitiesResults = function (allActivities) {
+    const parseActivitiesResults = function (allActivities, viewerUserId = null) {
         /**
          * @note Since we have no anonymous ideas, there are nullable values about actor.
          * We should be aware of it and filter out the null values.
@@ -509,6 +509,7 @@ module.exports = function createActivityService (app, deps = {}) {
                             break;
                         case 'User':
                             delete returnActivity.data[field].language;
+                            delete returnActivity.data[field].inviteId;
                             if (field === 'origin' && activity.data.type === 'Update') break;
                             user = _.find(activity.users, function (t) {
                                 return t.id === activity.data[field].id;
@@ -518,7 +519,7 @@ module.exports = function createActivityService (app, deps = {}) {
                             if (activity.data[field].level) {
                                 object.level = activity.data[field].level;
                             }
-                            if (activity.data[field].inviteId) {
+                            if (activity.data[field].inviteId && viewerUserId && object.id && String(viewerUserId) === String(object.id)) {
                                 object.inviteId = activity.data[field].inviteId;
                             }
 
@@ -742,7 +743,7 @@ module.exports = function createActivityService (app, deps = {}) {
                 await recordFeedView(req, limit, offset);
             }
 
-            return res.ok(parseActivitiesResults(results));
+            return res.ok(parseActivitiesResults(results, req.user?.userId || null));
         } catch (err) {
             return next(err);
         }
@@ -1068,7 +1069,7 @@ module.exports = function createActivityService (app, deps = {}) {
                 await recordFeedView(req, limit, offset);
             }
 
-            return res.ok(parseActivitiesResults(results));
+            return res.ok(parseActivitiesResults(results, req.user?.userId || null));
         } catch (err) {
             return next(err);
         }
@@ -1139,7 +1140,7 @@ module.exports = function createActivityService (app, deps = {}) {
                 await recordFeedView(req, limit, offset);
             }
 
-            return res.ok(parseActivitiesResults(results));
+            return res.ok(parseActivitiesResults(results, req.user?.userId || null));
         } catch (err) {
             return next(err);
         }
