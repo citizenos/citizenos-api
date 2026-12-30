@@ -108,7 +108,7 @@ module.exports = function (grunt) {
         pkg: grunt.file.readJSON('package.json'),
         concurrent: {
             dev: {
-                tasks: ['exec:start', 'watch'],
+                tasks: ['exec:start'],
                 options: {
                     logConcurrentOutput: true
                 }
@@ -194,29 +194,11 @@ module.exports = function (grunt) {
             dev: {
                 src: ['./README.md']
             }
-        },
-        watch: {
-            eslint: {
-                files: ['**/*.js', '!node_modules/**'],
-                tasks: ['eslint']
-            },
-            plantuml: {
-                files: ['docs/src/schematics/**'],
-                tasks: ['plantuml']
-            },
-            markdown_toc: {
-                files: ['./README.md'],
-                tasks: ['markdown_toc'],
-                options: {
-                    debounceDelay: 5000
-                }
-            }
         }
     });
 
     // Load the plugins
     grunt.loadNpmTasks('grunt-eslint');
-    grunt.loadNpmTasks('grunt-contrib-watch');
     grunt.loadNpmTasks('grunt-concurrent');
     grunt.loadNpmTasks('grunt-exec');
     grunt.loadNpmTasks('grunt-plantuml');

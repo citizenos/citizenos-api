@@ -67,7 +67,7 @@ flowchart TD
 
 ## 3. Container Deployment & Lifecycle
 
-- **Docker Image (`Dockerfile`)**: Built on `node:24-slim`, installs native `7zip` (required by `node-7z` for final BDOC/ZIP archives), installs production dependencies via `npm ci --omit=dev`, runs as non-root `node` user on port `3002`, and defines a `HEALTHCHECK` against `GET /`.
+- **Docker Image (`Dockerfile`)**: Built on `node:26-slim`, installs native `7zip` (required by `node-7z` for final BDOC/ZIP archives), installs production dependencies via `npm ci --omit=dev`, runs as non-root `node` user on port `3002`, and defines a `HEALTHCHECK` against `GET /`.
 - **Local Stack (`docker-compose.yml`)**: Orchestrates `citizenos-api`, `postgres:15` (auto-initialized from `db/config/database.sql`), and `redis:7` with healthcheck dependencies.
 - **Graceful Shutdown (`bin/www`)**: On `SIGTERM`/`SIGINT`, stops `cronTasks`, closes HTTP/HTTPS servers, calls `redis.close()`, and closes the Sequelize pool within a 10-second timeout.
 

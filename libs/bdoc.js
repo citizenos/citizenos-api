@@ -1,6 +1,6 @@
 'use strict';
 
-const archiver = require('archiver');
+const { ZipArchive } = require('archiver');
 
 /**
  * BDOC
@@ -14,7 +14,7 @@ const archiver = require('archiver');
  */
 
 var Bdoc = function (writableStream) {
-    this.archive = archiver('zip', {store: true});
+    this.archive = new ZipArchive({store: true});
     this.archive.pipe(writableStream);
 
     // Add compulsory 'mimetype' file

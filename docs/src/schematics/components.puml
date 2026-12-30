@@ -32,7 +32,7 @@ actor "Moderator" as Moderator
 actor "Partner" as Partner
 
 component "citizenos-fe-next\n(Angular 22 SPA)" as FE
-component "citizenos-api\n(Node.js 24 / Express 5)" as API
+component "citizenos-api\n(Node.js 26 / Express 5)" as API
 component "etherpad-lite\n(ep_auth_citizenos, ep_webhooks)" as EP
 
 database "citizenos-api-db\n(PostgreSQL 15 - 55 tables)" as PG {

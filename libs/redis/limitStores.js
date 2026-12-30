@@ -1,7 +1,7 @@
 "use strict";
 
 const config = require("config");
-const { RedisStore: RedisStoreSession } = require("connect-redis");
+const { RedisStore: RedisStoreSession } = require("./connectRedis.mjs");
 const { RedisStore } = require("rate-limit-redis");
 
 module.exports = function (client) {
@@ -16,7 +16,6 @@ module.exports = function (client) {
     getRateLimitStore: (prefix) => {
         if (!config.rateLimit || config.rateLimit.storageType !== "redis") return undefined;
         return new RedisStore({
-            client,
             prefix: prefix || "rl",
             sendCommand: (...args) => client.sendCommand(args),
         });
@@ -24,7 +23,6 @@ module.exports = function (client) {
     getSpeedLimitStore: (prefix) => {
         if (!config.rateLimit || config.rateLimit.storageType !== "redis") return undefined;
         return new RedisStore({
-            client,
             prefix: prefix || "sl",
             sendCommand: (...args) => client.sendCommand(args),
         });

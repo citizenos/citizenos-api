@@ -1,5 +1,5 @@
-# Use official Node.js 24 LTS slim image (matches engines.node in package.json)
-FROM node:24-slim
+# Use official Node.js 26 LTS slim image (matches engines.node in package.json)
+FROM node:26-slim
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

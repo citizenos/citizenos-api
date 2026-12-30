@@ -1,6 +1,6 @@
 # CitizenOS API — Technical & Domain Documentation
 
-**CitizenOS API** (`citizenos-api` v5.1.9) is the Node.js 24 / Express 5 REST backend powering the CitizenOS civic participation platform. It manages user authentication (including Estonian e-ID and OpenID Connect partner federation), collaborative topic authoring with Etherpad-Lite, groups, ideation, structured discussions, liquid-democracy voting with qualified digital signatures (BDOC), content moderation, ActivityStreams notifications, and media storage.
+**CitizenOS API** (`citizenos-api` v5.1.9) is the Node.js 26 / Express 5 REST backend powering the CitizenOS civic participation platform. It manages user authentication (including Estonian e-ID and OpenID Connect partner federation), collaborative topic authoring with Etherpad-Lite, groups, ideation, structured discussions, liquid-democracy voting with qualified digital signatures (BDOC), content moderation, ActivityStreams notifications, and media storage.
 
 ---
 
@@ -16,7 +16,7 @@ flowchart TB
     end
 
     subgraph Core["CitizenOS Backend"]
-        API["citizenos-api (Node.js 24 / Express 5)"]
+        API["citizenos-api (Node.js 26 / Express 5)"]
         EP["etherpad-lite (ep_auth_citizenos + ep_webhooks)"]
     end
 

@@ -47,7 +47,7 @@ export default [
         },
         rules: {
             "no-multi-spaces": ["error"],
-            "mocha/no-setup-in-describe": "off",
+            "mocha/no-setup-in-suite": "off",
             "mocha/no-mocha-arrows": "off",
             "mocha/consistent-spacing-between-blocks": "off",
             "no-unused-vars": ["warn", { "args": "after-used", "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
