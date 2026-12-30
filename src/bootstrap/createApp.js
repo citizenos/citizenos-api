@@ -13,7 +13,7 @@ const helmet = require('helmet');
 const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('../../swagger.json');
 const SlowDown = require('express-slow-down');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const passport = require('passport');
 
 const createRuntime = require('./createRuntime');
@@ -93,7 +93,7 @@ function createApp (options = {}) {
         const limiter = rateLimit({
             store: getRateLimitStore(prefix),
             windowMs: blockTime || (15 * 60 * 1000), // default 15 minutes
-            max: allowedRequests || 100,
+            limit: allowedRequests || 100,
             skipSuccessfulRequests: skipSuccess || false,
             statusCode: 429,
             requestWasSuccessful: function (req, res) {

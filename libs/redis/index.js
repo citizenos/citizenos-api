@@ -37,7 +37,11 @@ module.exports = function (app) {
       try {
         await client.quit();
       } catch {
-        client.disconnect();
+        if (typeof client.destroy === "function") {
+          client.destroy();
+        } else {
+          client.disconnect();
+        }
       }
     }
   };

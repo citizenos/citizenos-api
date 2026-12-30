@@ -40,7 +40,7 @@
 
 * [Understand the architecture of CitizenOS platform](docs/index.md)
 * Software
-    * Node.js `24.19.0` (see `engines.node` in `package.json`)
+    * Node.js `26.15.1` (see `engines.node` in `package.json`)
     * PostgreSQL >= 15
     * Redis >= 7
     * Etherpad-Lite - https://github.com/citizenos/etherpad-lite-heroku. See the README.md and use the `config/local.json.example` as a basis to get the right plugin configuration.
