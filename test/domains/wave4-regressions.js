@@ -168,9 +168,9 @@ suite('Wave 4 regressions', function () {
         assert.isOk(d);
     });
 
-    test('#167 activity parseActivitiesResults preserves target.inviteId', function () {
+    test('#167 activity parseActivitiesResults preserves target.inviteId only for invited user', function () {
         const activityService = app.get('activityService');
-        const parsed = activityService.parseActivitiesResults([{
+        const makeInviteActivity = () => ([{
             id: '00000000-0000-4000-8000-000000000010',
             topics: [{ id: 't-1', title: 'Topic', creatorId: 'u-1' }],
             users: [{ id: 'u-1', name: 'Inviter' }, { id: 'u-2', name: 'Invitee' }],
@@ -181,7 +181,17 @@ suite('Wave 4 regressions', function () {
                 target: { '@type': 'User', id: 'u-2', name: 'Invitee', level: 'edit', inviteId: 'inv-123' }
             }
         }]);
-        assert.lengthOf(parsed, 1);
-        assert.equal(parsed[0].data.target.inviteId, 'inv-123');
+
+        const parsedForInvitee = activityService.parseActivitiesResults(makeInviteActivity(), 'u-2');
+        assert.lengthOf(parsedForInvitee, 1);
+        assert.equal(parsedForInvitee[0].data.target.inviteId, 'inv-123');
+
+        const parsedUnauth = activityService.parseActivitiesResults(makeInviteActivity());
+        assert.lengthOf(parsedUnauth, 1);
+        assert.isUndefined(parsedUnauth[0].data.target.inviteId);
+
+        const parsedForOther = activityService.parseActivitiesResults(makeInviteActivity(), 'u-1');
+        assert.lengthOf(parsedForOther, 1);
+        assert.isUndefined(parsedForOther[0].data.target.inviteId);
     });
 });
